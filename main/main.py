@@ -1,1747 +1,840 @@
-"""
-Argus ssh (PyQt5)
-
-Features:
-- Full English UI (With Python App features)
-- Integrated interactive terminal (type directly inside)
-- Custom Toast Notifications with animations
-- SFTP File Manager with New Folder functionality
-- Clean settings dialog with color picker
-- Donate support with QR Code generation
-- Buy Host button (opens Telegram purchase channel)
-- [NEW] Cross-Platform Documents folder support
-- [NEW] Python App menu for background execution and process monitoring
-"""
-
+"""Argus SSH: a small, security-conscious SSH and SFTP desktop client."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import logging
 import os
 import posixpath
+import queue
+import shlex
 import stat
 import sys
-import re
-import io
-import webbrowser
-from dataclasses import asdict, dataclass
+import threading
+import time
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import List, Optional
 
 import paramiko
-from PyQt5.QtCore import QEvent, QObject, QPoint, QThread, Qt, QSize, pyqtSignal, QPropertyAnimation, QTimer
-from PyQt5.QtGui import QFont, QTextCursor, QColor, QPixmap, QImage, QIcon
-from PyQt5.QtWidgets import (
-    QApplication,
-    QCheckBox,
-    QDialog,
-    QFileDialog,
-    QFormLayout,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QMainWindow,
-    QMessageBox,
-    QPushButton,
-    QPlainTextEdit,
-    QSpinBox,
-    QSplitter,
-    QStackedWidget,
-    QStyle,
-    QTableWidget,
-    QTableWidgetItem,
-    QToolBar,
-    QVBoxLayout,
-    QWidget,
-    QHeaderView,
-    QColorDialog,
-    QGraphicsOpacityEffect,
-    QInputDialog,
-    QMenu,
-    QToolButton
-)
+import pyte
+from PyQt6.QtCore import Qt, QThread, QTimer, QSettings, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QKeySequence, QTextCursor, QFontDatabase, QShortcut
+from PyQt6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog,
+    QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTabWidget,
+    QTableWidget, QTableWidgetItem, QToolBar, QVBoxLayout, QWidget, QHeaderView, QTextEdit, QCheckBox, QComboBox, QSpinBox,
+    QStackedWidget, QProgressBar)
+from workspace_ui import WelcomePage, ResourceCard, safe_font_size, format_bytes
+from workspace_ui import apply_appearance as workspace_appearance
 
-# --- Configuration Variables ---
-APP_NAME = "Argus SSH"
-APP_ORG = "WTFChampion Studio"
-APP_VERSION = "1.4.0"
+DATA = Path.home() / 'Documents' / 'ssh_manager'
+HOSTS = DATA / 'hosts.json'
+KNOWN = DATA / 'known_hosts'
 
-TETHER_WALLET_ADDRESS = "TVNrfdkd97J2swWMWkPfXNJNVgL8srkJon"
+# Paramiko logs transport tracebacks itself; report them through the UI instead.
+_transport_log = logging.getLogger('paramiko.transport')
+_transport_log.addHandler(logging.NullHandler())
+_transport_log.propagate = False
 
-# 1. FIXED DIRECTORY ISSUE: Cross-platform Documents directory mapping
-DOCS_DIR = Path.home() / "Documents" / "ssh_manager"
-DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
-HOSTS_FILE = DOCS_DIR / "hosts.json"
-SETTINGS_FILE = DOCS_DIR / "settings.json"
-
-try:
-    import qrcode
-    HAS_QRCODE = True
-except ImportError:
-    HAS_QRCODE = False
-
+def describe_error(error):
+    detail = str(error) or type(error).__name__
+    lower = detail.lower()
+    if isinstance(error, paramiko.BadHostKeyException):
+        return ('The server host key has changed. Connection refused for your safety. '
+                'Verify the new key with your administrator.\n\nDetails: ' + detail)
+    if isinstance(error, paramiko.AuthenticationException):
+        return 'Authentication failed. Check your username, password or private key.\n\nDetails: ' + detail
+    if 'banner' in lower or '10038' in lower or 'no existing session' in lower:
+        return ('SSH connection was interrupted before the session was established. '
+                'Check the network, VPN, server address and SSH port, then retry.\n\nDetails: ' + detail)
+    if isinstance(error, (TimeoutError, OSError, paramiko.SSHException)):
+        return 'SSH / network error. Check the connection and server settings.\n\nDetails: ' + detail
+    return detail
 
 @dataclass
-class HostEntry:
-    name: str
-    host: str
-    port: int
-    username: str
-    password: str = ""
+class Host:
+    name: str = ''
+    host: str = ''
+    port: int = 22
+    username: str = ''
     use_key: bool = False
-    key_path: str = ""
+    key_path: str = ''
 
 
-@dataclass
-class AppSettings:
-    background_color: str = "#0b0b0b"
-    panel_color: str = "#131313"
-    text_color: str = "#e6d27a"
-    accent_color: str = "#c9a63a"
-    border_color: str = "#2a2410"
-    font_size: int = 10
-    show_hidden_files: bool = False
+def load_hosts():
+    if not HOSTS.exists():
+        return []
+    data = json.loads(HOSTS.read_text(encoding='utf-8'))
+    if not isinstance(data, list):
+        raise ValueError('Host file must contain a list')
+    allowed = {f.name for f in fields(Host)}
+    return [Host(**{k: v for k, v in item.items() if k in allowed}) for item in data]
 
 
-class HostStore:
-    @staticmethod
-    def load() -> List[HostEntry]:
-        if not HOSTS_FILE.exists():
-            return []
+def save_hosts(hosts):
+    DATA.mkdir(parents=True, exist_ok=True)
+    temp = HOSTS.with_suffix('.json.tmp')
+    try:
+        with open(temp, 'w', encoding='utf-8') as f:
+            json.dump([asdict(h) for h in hosts], f, ensure_ascii=False, indent=2)
         try:
-            data = json.loads(HOSTS_FILE.read_text(encoding="utf-8"))
-            return [HostEntry(**item) for item in data]
-        except Exception:
-            return []
-
-    @staticmethod
-    def save(hosts: List[HostEntry]) -> None:
-        HOSTS_FILE.write_text(
-            json.dumps([asdict(h) for h in hosts], indent=2),
-            encoding="utf-8",
-        )
+            os.chmod(temp, 0o600)
+        except OSError:
+            pass
+        os.replace(temp, HOSTS)
+    finally:
+        if temp.exists():
+            temp.unlink()
 
 
-class SettingsStore:
-    @staticmethod
-    def load() -> AppSettings:
-        if not SETTINGS_FILE.exists():
-            return AppSettings()
-        try:
-            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            return AppSettings(**data)
-        except Exception:
-            return AppSettings()
-
-    @staticmethod
-    def save(settings: AppSettings) -> None:
-        SETTINGS_FILE.write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
-
-
-class ToastNotification(QWidget):
-    def __init__(self, parent, message, type_="success"):
+class HostDialog(QDialog):
+    def __init__(self, parent, host=None):
         super().__init__(parent)
-        colors = {
-            "success": "#2e7d32",
-            "error": "#8b1e1e",
-            "info": "#355c7d"
-        }
-        icons = {
-            "success": "✅",
-            "error": "❌",
-            "info": "ℹ️"
-        }
-        bg_color = colors.get(type_, "#4CAF50")
-        icon = icons.get(type_, "✅")
-        
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.ToolTip | Qt.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        
-        frame = QFrame(self)
-        frame.setStyleSheet(f"""
-            QFrame {{
-                background-color: {bg_color};
-                border-radius: 8px;
-            }}
-            QLabel {{
-                color: #f5e6a0;
-                font-family: 'Segoe UI';
-                font-weight: 600;
-                font-size: 13px;
-                padding: 6px;
-            }}
-        """)
-        
-        frame_layout = QHBoxLayout(frame)
-        frame_layout.addWidget(QLabel(icon))
-        frame_layout.addWidget(QLabel(message))
-        frame_layout.addStretch(1)
-        
-        layout.addWidget(frame)
-        self.adjustSize()
-        
-        if parent:
-            parent_rect = parent.geometry()
-            x = parent_rect.x() + parent_rect.width() - self.width() - 30
-            y = parent_rect.y() + parent_rect.height() - self.height() - 30
-            self.move(x, y)
-        
-        self.opacity_effect = QGraphicsOpacityEffect(self)
-        self.setGraphicsEffect(self.opacity_effect)
-        self.anim_in = QPropertyAnimation(self.opacity_effect, b"opacity")
-        self.anim_in.setDuration(300)
-        self.anim_in.setStartValue(0)
-        self.anim_in.setEndValue(1)
-        
-        self.anim_out = QPropertyAnimation(self.opacity_effect, b"opacity")
-        self.anim_out.setDuration(400)
-        self.anim_out.setStartValue(1)
-        self.anim_out.setEndValue(0)
-        self.anim_out.finished.connect(self.deleteLater)
-        
-        self.show()
-        self.anim_in.start()
-        
-        QTimer.singleShot(3500, self.anim_out.start)
+        self.setWindowTitle('Host settings')
+        h = host or Host()
+        form = QFormLayout(self)
+        self.name = QLineEdit(h.name); self.address = QLineEdit(h.host)
+        self.port = QLineEdit(str(h.port)); self.user = QLineEdit(h.username)
+        self.key = QLineEdit(h.key_path if h.use_key else '')
+        self.key.setPlaceholderText('Optional; leave blank for password / SSH agent')
+        row = QHBoxLayout(); row.addWidget(self.key)
+        browse = QPushButton('Browse…'); row.addWidget(browse)
+        browse.clicked.connect(self.browse)
+        for label, widget in [('Name', self.name), ('Address', self.address), ('Port', self.port), ('Username', self.user)]:
+            form.addRow(label, widget)
+        form.addRow('Private key', row)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.validate); buttons.rejected.connect(self.reject); form.addRow(buttons)
+
+    def browse(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Choose private key')
+        if path: self.key.setText(path)
+
+    def validate(self):
+        try:
+            port = int(self.port.text())
+            if not 1 <= port <= 65535: raise ValueError()
+            if not self.name.text().strip() or not self.address.text().strip() or not self.user.text().strip(): raise ValueError()
+        except ValueError:
+            QMessageBox.warning(self, 'Invalid host', 'Enter a name, address, username and a port from 1 to 65535.')
+            return
+        self.accept()
+
+    def host(self):
+        key = self.key.text().strip()
+        return Host(self.name.text().strip(), self.address.text().strip(), int(self.port.text()), self.user.text().strip(), bool(key), key)
 
 
-class ProcessFetcher(QThread):
-    data_fetched = pyqtSignal(list)
-    error_occurred = pyqtSignal(str)
+class AskPolicy(paramiko.MissingHostKeyPolicy):
+    def __init__(self, worker): self.worker = worker
+    def missing_host_key(self, client, hostname, key):
+        fingerprint = base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('=')
+        self.worker.answer = False
+        self.worker.trust_event.clear()
+        self.worker.trust_requested.emit(hostname, key.get_name(), 'SHA256:' + fingerprint)
+        while not self.worker.trust_event.wait(.2):
+            if self.worker.stopping: raise paramiko.SSHException('Connection cancelled')
+        if not self.worker.answer: raise paramiko.SSHException('Host key was not accepted')
+        DATA.mkdir(parents=True, exist_ok=True)
+        client.get_host_keys().add(hostname, key.get_name(), key)
+        client.save_host_keys(str(KNOWN))
 
-    def __init__(self, ssh_client):
+
+class SessionWorker(QThread):
+    trust_requested = pyqtSignal(str, str, str)
+    connected = pyqtSignal()
+    output = pyqtSignal(str)
+    listing = pyqtSignal(str, list)
+    tool_result = pyqtSignal(str, object)
+    tool_error = pyqtSignal(str, str)
+    notice = pyqtSignal(str)
+    failure = pyqtSignal(str)
+    auth_failed = pyqtSignal()
+    progress = pyqtSignal(str, object, object)
+    closed = pyqtSignal()
+
+    def __init__(self, host, secret):
         super().__init__()
-        self.ssh_client = ssh_client
+        self.host, self.secret = host, secret
+        self.actions = queue.Queue()
+        self.stopping = False
+        self.trust_event = threading.Event()
+        self.answer = False
+        self.has_failed = False
+
+    def stop(self):
+        self.stopping = True
+        self.trust_event.set()
 
     def run(self):
+        client = paramiko.SSHClient(); sftp = None; shell = None
         try:
-            # Using grep '[p]ython' is a trick to exclude the grep process itself
-            command = "ps aux | grep '[p]ython'"
-            stdin, stdout, stderr = self.ssh_client.exec_command(command)
-            output = stdout.read().decode('utf-8').strip()
-            
-            processes = []
-            for line in output.split('\n'):
-                if not line.strip():
-                    continue
-                parts = line.split(None, 10)
-                if len(parts) >= 11:
-                    processes.append(parts)
-            self.data_fetched.emit(processes)
+            client.load_system_host_keys()
+            DATA.mkdir(parents=True, exist_ok=True)
+            if KNOWN.exists(): client.load_host_keys(str(KNOWN))
+            else: KNOWN.touch(mode=0o600)
+            client.set_missing_host_key_policy(AskPolicy(self))
+            args = dict(hostname=self.host.host, port=self.host.port, username=self.host.username,
+                        timeout=10, banner_timeout=15, auth_timeout=20, allow_agent=True, look_for_keys=True)
+            if self.host.use_key and self.host.key_path:
+                args['key_filename'] = os.path.expanduser(self.host.key_path)
+                args['allow_agent'] = False; args['look_for_keys'] = False
+                if self.secret: args['passphrase'] = self.secret
+            elif self.secret:
+                args['password'] = self.secret
+                args['allow_agent'] = False; args['look_for_keys'] = False
+            client.connect(**args)
+            client.get_transport().set_keepalive(30)
+            self.secret = ''
+            if self.stopping: return
+            shell = client.invoke_shell(term='xterm', width=100, height=30)
+            shell.settimeout(1)
+            self.connected.emit()
+            try:
+                sftp = client.open_sftp()
+                sftp.get_channel().settimeout(30)
+                self.actions.put(('list', '.'))
+            except Exception as e: self.notice.emit('SFTP unavailable: ' + str(e))
+            import codecs
+            decoder = codecs.getincrementaldecoder('utf-8')('replace')
+            while not self.stopping:
+                if shell.recv_ready():
+                    data = shell.recv(65536)
+                    if not data: break
+                    self.output.emit(decoder.decode(data))
+                if shell.closed or shell.exit_status_ready(): break
+                try: action = self.actions.get(timeout=.03)
+                except queue.Empty: continue
+                kind, *args = action
+                try:
+                    if kind == 'send': shell.sendall(args[0].encode('utf-8'))
+                    elif kind == 'tool':
+                        try:
+                            self.tool_result.emit(args[0], remote_tool(client, args[0], args[1]))
+                        except Exception as e:
+                            self.tool_error.emit(args[0], str(e))
+                    elif sftp is None: raise RuntimeError('SFTP is unavailable')
+                    elif kind == 'list':
+                        path = sftp.normalize(args[0]); entries = sftp.listdir_attr(path)
+                        self.listing.emit(path, [(a.filename, stat.S_ISDIR(a.st_mode or 0), a.st_size or 0) for a in entries])
+                    elif kind == 'mkdir': sftp.mkdir(args[0]); self.actions.put(('list', args[1]))
+                    elif kind == 'delete':
+                        (sftp.rmdir if args[1] else sftp.remove)(args[0]); self.actions.put(('list', args[2]))
+                    elif kind in ('upload', 'download'):
+                        last_progress = 0.0
+                        def progress(done, total):
+                            nonlocal last_progress
+                            if self.stopping:
+                                raise InterruptedError('Transfer cancelled while closing the session')
+                            now = time.monotonic()
+                            if done == total or now - last_progress >= .1:
+                                self.progress.emit(kind, done, total)
+                                last_progress = now
+                        try:
+                            if kind == 'upload':
+                                sftp.put(args[0], args[1], callback=progress)
+                                self.actions.put(('list', args[2]))
+                            else:
+                                sftp.get(args[0], args[1], callback=progress)
+                            self.notice.emit(kind.capitalize() + ' complete')
+                        finally:
+                            self.progress.emit(kind, -1, 0)
+                except Exception as e: self.failure.emit(describe_error(e))
+        except paramiko.AuthenticationException:
+            if not self.stopping:
+                self.has_failed = True
+                self.auth_failed.emit()
         except Exception as e:
-            self.error_occurred.emit(str(e))
+            if not self.stopping:
+                self.has_failed = True
+                self.failure.emit(describe_error(e))
+        finally:
+            self.secret = ''
+            if sftp:
+                try: sftp.close()
+                except Exception: pass
+            if shell:
+                try: shell.close()
+                except Exception: pass
+            client.close(); self.closed.emit()
 
 
-class PythonMonitorDialog(QDialog):
-    """
-    New Dialog for Python Process Monitoring
-    Shows a clean list of running python apps with Stop, Restart, and Pause/Resume capabilities.
-    """
-    def __init__(self, parent, ssh_client):
+class Terminal(QPlainTextEdit):
+    send = pyqtSignal(str)
+    def __init__(self):
+        super().__init__()
+        self.screen = pyte.Screen(100, 30); self.stream = pyte.Stream(self.screen)
+        self.setReadOnly(True); self.setUndoRedoEnabled(False)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)); self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.setPlaceholderText('Connecting…')
+        self.setToolTip('Click here to type. Arrow keys control the remote cursor; Ctrl+Shift+C copies and Ctrl+Shift+V pastes.')
+
+    def feed(self, text):
+        self.stream.feed(text)
+        self.setPlainText('\n'.join(self.screen.display))
+        cursor = self.textCursor()
+        block = self.document().findBlockByNumber(self.screen.cursor.y)
+        cursor.setPosition(block.position())
+        # Qt uses UTF-16 positions, while pyte columns include wide-character cells.
+        line = ''.join(self.screen.buffer[self.screen.cursor.y][x].data
+                       for x in range(self.screen.cursor.x))
+        cursor.setPosition(block.position() + len(line.encode('utf-16-le')) // 2)
+        self.setTextCursor(cursor)
+        # Read-only text widgets have no insertion caret, so paint the remote cursor.
+        cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor)
+        selection = QTextEdit.ExtraSelection()
+        selection.cursor = cursor
+        selection.format.setBackground(QColor('#e5e7eb'))
+        selection.format.setForeground(QColor('#111827'))
+        self.setExtraSelections([selection]); self.ensureCursorVisible()
+
+    def keyPressEvent(self, event):
+        key = event.key(); mods = event.modifiers()
+        if mods & Qt.KeyboardModifier.ControlModifier and mods & Qt.KeyboardModifier.ShiftModifier:
+            if key == Qt.Key.Key_C: self.copy(); return
+            if key == Qt.Key.Key_V: self.paste(); return
+        if event.matches(QKeySequence.StandardKey.Copy) and self.textCursor().hasSelection():
+            self.copy(); return
+        if event.matches(QKeySequence.StandardKey.Paste):
+            self.paste(); return
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            if Qt.Key.Key_A <= key <= Qt.Key.Key_Z:
+                self.send.emit(chr(key - Qt.Key.Key_A + 1)); return
+        mapping = {Qt.Key.Key_Return:'\r', Qt.Key.Key_Enter:'\r', Qt.Key.Key_Backspace:'\x7f',
+                   Qt.Key.Key_Tab:'\t', Qt.Key.Key_Escape:'\x1b', Qt.Key.Key_Up:'\x1b[A',
+                   Qt.Key.Key_Down:'\x1b[B', Qt.Key.Key_Right:'\x1b[C', Qt.Key.Key_Left:'\x1b[D',
+                   Qt.Key.Key_Delete:'\x1b[3~', Qt.Key.Key_Home:'\x1b[H', Qt.Key.Key_End:'\x1b[F',
+                   Qt.Key.Key_PageUp:'\x1b[5~', Qt.Key.Key_PageDown:'\x1b[6~'}
+        text = mapping.get(key, event.text())
+        if text: self.send.emit(text)
+
+    def paste(self):
+        text = QApplication.clipboard().text()
+        if any(ord(c) < 32 or ord(c) == 127 for c in text):
+            if QMessageBox.question(self, 'Paste into remote shell',
+                    'This clipboard text contains multiple lines or control characters.\n'
+                    'Pasting may execute commands immediately. Continue?',
+                    defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+        self.send.emit(text)
+
+    def contextMenuEvent(self, event):
+        menu = self.createStandardContextMenu()
+        menu.addSeparator(); menu.addAction('Paste to remote shell', self.paste)
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
+
+def remote_tool(client, action, args):
+    """Run a bounded helper on a separate SSH channel without using the interactive shell."""
+    import time
+    source = (Path(__file__).resolve().parent / 'remote_helper.py').read_bytes()
+    encoded = base64.b64encode(source).decode('ascii')
+    request = json.dumps({'action': action, 'args': args}, ensure_ascii=True)
+    code = "import base64;exec(compile(base64.b64decode('%s'),'<argus-helper>','exec'))" % encoded
+    command = 'python3 -c ' + shlex.quote(code) + ' ' + shlex.quote(request)
+    transport = client.get_transport()
+    if not transport or not transport.is_active(): raise RuntimeError('SSH connection is closed.')
+    channel = transport.open_session(timeout=10)
+    try:
+        channel.exec_command(command)
+        out = bytearray(); err = bytearray(); deadline = time.monotonic() + 15
+        while True:
+            if channel.recv_ready(): out.extend(channel.recv(65536))
+            if channel.recv_stderr_ready(): err.extend(channel.recv_stderr(65536))
+            if len(out) + len(err) > 4 * 1024 * 1024: raise RuntimeError('Remote tool output exceeded 4 MiB.')
+            if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready(): break
+            if time.monotonic() >= deadline: raise TimeoutError('Remote tool timed out.')
+            time.sleep(.02)
+        status = channel.recv_exit_status()
+        try: response = json.loads(out.decode('utf-8'))
+        except (ValueError, UnicodeError):
+            raise RuntimeError('Remote helper failed (requires Linux and python3): ' + err.decode('utf-8', 'replace')[:1000])
+        if status or not response.get('ok'): raise RuntimeError(response.get('error', 'Remote helper failed.'))
+        return response['result']
+    finally: channel.close()
+
+
+class ProcessDialog(QDialog):
+    def __init__(self, session):
+        super().__init__(session); self.session = session
+        self.setWindowTitle('Remote Python processes'); self.resize(900, 500)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel('Linux Python processes visible to this account. Signals may require permission.'))
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(['PID', 'CPU %', 'RAM %', 'State', 'Command'])
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); layout.addWidget(self.table)
+        row = QHBoxLayout(); layout.addLayout(row)
+        for text, action in [('Refresh', None), ('Pause', 'pause'), ('Resume', 'resume'), ('Stop (TERM)', 'stop'), ('Force kill', 'force')]:
+            button = QPushButton(text); row.addWidget(button)
+            if action is None: button.clicked.connect(lambda: self.session.request_tool('processes'))
+            else: button.clicked.connect(lambda checked=False, a=action: self.signal_process(a))
+
+    def populate(self, rows):
+        self.table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            for col, value in enumerate(row[:5]):
+                item = QTableWidgetItem(str(value))
+                if col == 0: item.setData(Qt.ItemDataRole.UserRole, str(row[5]))
+                self.table.setItem(index, col, item)
+
+    def signal_process(self, action):
+        item = self.table.item(self.table.currentRow(), 0)
+        if not item: return
+        if QMessageBox.question(self, 'Confirm signal', f'{action} Python PID {item.text()}?', defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes: return
+        self.session.request_tool('signal', {'pid': int(item.text()), 'start': item.data(Qt.ItemDataRole.UserRole), 'signal': action})
+
+
+class Session(QWidget):
+    def __init__(self, host, secret, parent=None):
         super().__init__(parent)
-        self.ssh_client = ssh_client
-        self.setWindowTitle("Python Apps Monitoring")
-        self.setMinimumSize(950, 500)
-        
-        self.layout = QVBoxLayout(self)
-        
-        header_layout = QHBoxLayout()
-        title = QLabel("Running Python Processes")
-        title.setObjectName("sectionTitle")
-        
-        self.refresh_btn = QPushButton("🔄 Refresh List")
-        self.refresh_btn.setCursor(Qt.PointingHandCursor)
-        self.refresh_btn.setStyleSheet("padding: 6px 15px; font-weight: bold; border-radius: 4px;")
-        self.refresh_btn.clicked.connect(self.refresh_data)
-        
-        header_layout.addWidget(title)
-        header_layout.addStretch(1)
-        header_layout.addWidget(self.refresh_btn)
-        
-        self.layout.addLayout(header_layout)
-        
-        # Table setup
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["PID", "CPU%", "RAM%", "Status", "Command", "Actions"])
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        
-        # INCREASED ROW HEIGHT TO FIX SQUISHED BUTTONS
-        self.table.verticalHeader().setDefaultSectionSize(50) 
-        
-        self.layout.addWidget(self.table)
-        
-        # Load data initially
-        self.refresh_data()
+        self.path = '.'; self.worker = SessionWorker(host, secret); self.closing = False; self.is_connected = False
+        self.file_states = {}; self.status_pending = False; self.file_names = []
+        layout = QVBoxLayout(self); layout.setContentsMargins(18, 14, 18, 14); layout.setSpacing(12)
+        self.status = QLabel('Connecting…'); self.status.setTextFormat(Qt.TextFormat.PlainText); self.status.setObjectName('connectionStatus'); layout.addWidget(self.status)
+        split = QSplitter(); layout.addWidget(split, 1)
+        self.terminal = Terminal(); self.terminal.setObjectName('terminal')
+        terminal_panel = QWidget(); terminal_layout = QVBoxLayout(terminal_panel); terminal_layout.setContentsMargins(0, 0, 0, 0)
+        terminal_heading = QLabel('SSH TERMINAL  /  ' + host.name); terminal_heading.setTextFormat(Qt.TextFormat.PlainText)
+        terminal_heading.setObjectName('sectionTitle'); terminal_layout.addWidget(terminal_heading)
+        terminal_layout.addWidget(self.terminal, 1); split.addWidget(terminal_panel)
+        panel = QWidget(); side = QVBoxLayout(panel); side.setContentsMargins(0, 0, 0, 0); side.setSpacing(6); split.addWidget(panel); split.setSizes([620, 480])
+        split.setStretchFactor(0, 3); split.setStretchFactor(1, 2)
+        heading = QLabel('REMOTE FILES'); heading.setObjectName('sectionTitle'); side.addWidget(heading)
+        self.path_label = QLineEdit(); self.path_label.setPlaceholderText('Waiting for SFTP…')
+        self.path_label.setToolTip('Enter an absolute path or a path relative to the server home, then press Enter')
+        self.path_label.returnPressed.connect(lambda: self.navigate(self.path_label.text()))
+        side.addWidget(self.path_label)
+        self.file_search = QLineEdit(); self.file_search.setPlaceholderText('Filter files…')
+        self.file_search.textChanged.connect(self.filter_files); side.addWidget(self.file_search)
+        bar = QHBoxLayout(); side.addLayout(bar)
+        for label, callback in [('Up', self.up), ('Refresh', self.refresh), ('New folder', self.mkdir)]:
+            b = QPushButton(label); b.clicked.connect(callback); bar.addWidget(b)
+        self.files = QTableWidget(0, 3); self.files.setHorizontalHeaderLabels(['Name', 'Size', 'Python'])
+        self.files.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.files.setAlternatingRowColors(True); self.files.verticalHeader().setVisible(False)
+        self.files.verticalHeader().setDefaultSectionSize(42); self.files.setShowGrid(False)
+        self.files.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.files.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.files.cellDoubleClicked.connect(self.open_entry); side.addWidget(self.files, 1)
+        bar2 = QHBoxLayout(); side.addLayout(bar2)
+        for label, callback in [('Upload', self.upload), ('Download', self.download), ('Delete', self.delete)]:
+            b = QPushButton(label); b.clicked.connect(callback); bar2.addWidget(b)
+        processes = QPushButton('Processes'); processes.clicked.connect(self.processes); bar2.addWidget(processes)
+        self.resource_label = ResourceCard(); side.addWidget(self.resource_label)
+        self.transfer_progress = QProgressBar(); self.transfer_progress.hide(); side.addWidget(self.transfer_progress)
+        self.resource_pending = False
+        self.process_dialog = None
+        self.terminal.send.connect(self.send_input)
+        self.worker.progress.connect(self.show_progress)
+        panel.setEnabled(False); self.file_panel = panel
+        self.splitter = split
+        split.setCollapsible(0, False); split.setCollapsible(1, False)
+        self.worker.trust_requested.connect(self.ask_trust)
+        self.worker.connected.connect(lambda: self.on_connected(host))
+        self.worker.output.connect(self.terminal.feed); self.worker.listing.connect(self.show_files)
+        self.worker.tool_result.connect(self.tool_result); self.worker.tool_error.connect(self.tool_error)
+        self.worker.notice.connect(self.status.setText); self.worker.failure.connect(self.error)
+        self.worker.closed.connect(self.on_closed)
+        self.file_timer = QTimer(self); self.file_timer.setInterval(8000); self.file_timer.timeout.connect(self.refresh_file_status)
+        self.resource_timer = QTimer(self); self.resource_timer.setInterval(5000); self.resource_timer.timeout.connect(self.refresh_resources)
+        QTimer.singleShot(0, self.worker.start)
 
-    def refresh_data(self):
-        if not self.ssh_client:
+    def navigate(self, path):
+        if self.is_connected and not self.closing and path.strip():
+            self.worker.actions.put(('list', path.strip()))
+
+    def filter_files(self, text):
+        for row in range(self.files.rowCount()):
+            item = self.files.item(row, 0)
+            if item:
+                self.files.setRowHidden(row, text.casefold() not in item.text().casefold())
+
+    def show_progress(self, kind, done, total):
+        if done < 0:
+            self.transfer_progress.hide(); return
+        self.transfer_progress.show()
+        self.transfer_progress.setRange(0, 1000 if total else 0)
+        if total: self.transfer_progress.setValue(int(done * 1000 / total))
+        self.transfer_progress.setFormat(f'{kind.title()} · {format_bytes(done)} / {format_bytes(total)}')
+
+    def request_tool(self, action, args=None):
+        if not self.is_connected or self.closing or not self.worker.isRunning():
+            QMessageBox.warning(self, 'Remote tools', 'The SSH session is not connected.'); return
+        self.worker.actions.put(('tool', action, args or {}))
+
+    def run_file(self, name):
+        path = posixpath.join(self.path, name)
+        processes = self.file_states.get(name)
+        if processes is None: return
+        if processes:
+            if QMessageBox.question(self, 'Stop Python', f'Send SIGTERM to {len(processes)} visible instance(s) of {path}?', defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                self.request_tool('file_stop', {'directory': self.path, 'name': name, 'processes': processes})
+        elif QMessageBox.question(self, 'Run Python', f'Run {path} in the background?\nOutput will be appended to {path}.log.', defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.request_tool('run', {'directory': self.path, 'name': name})
+
+    def refresh_file_status(self):
+        if not self.is_connected or self.closing or self.status_pending or not self.file_names: return
+        self.status_pending = True
+        self.request_tool('file_status', {'directory': self.path, 'names': self.file_names[:]})
+
+    def update_file_buttons(self):
+        for row in range(self.files.rowCount()):
+            item = self.files.item(row, 0)
+            if not item: continue
+            name, isdir = item.data(Qt.ItemDataRole.UserRole)
+            if isdir or not name.endswith('.py'): continue
+            states = self.file_states.get(name)
+            button = QPushButton('Checking…' if states is None else ('■ Stop' if states else '▶ Run'))
+            button.setEnabled(states is not None and self.is_connected)
+            button.setProperty('role', 'danger' if states else 'accent')
+            button.setToolTip('Based on visible directly executed Python processes; refreshes every 8 seconds.')
+            button.clicked.connect(lambda checked=False, n=name: self.run_file(n))
+            self.files.setCellWidget(row, 2, button)
+
+    def processes(self):
+        if self.process_dialog is None:
+            self.process_dialog = ProcessDialog(self)
+        self.process_dialog.show(); self.process_dialog.raise_(); self.request_tool('processes')
+
+    def refresh_resources(self):
+        if not self.is_connected or self.closing or not self.worker.isRunning() or self.resource_pending: return
+        self.resource_pending = True
+        self.request_tool('stats')
+
+    def tool_result(self, action, result):
+        if self.closing: return
+        if action == 'file_status':
+            self.status_pending = False
+            if result['directory'] == self.path:
+                self.file_states = result['files']; self.update_file_buttons()
+            else: self.refresh_file_status()
+        elif action == 'file_stop':
+            QMessageBox.information(self, 'Stop Python', str(result)); self.refresh_file_status()
+        elif action == 'run':
+            QMessageBox.information(self, 'Started', f"Process launched with PID {result['pid']}.\nLog: {result['log']}\nLaunch does not guarantee the script continues running.")
+            self.refresh()
+        elif action == 'processes' and self.process_dialog is not None: self.process_dialog.populate(result)
+        elif action == 'signal':
+            QMessageBox.information(self, 'Process', str(result)); self.request_tool('processes')
+        elif action == 'stats':
+            self.resource_pending = False
+            self.resource_label.update_stats(result)
+
+    def tool_error(self, action, message):
+        if action == 'stats':
+            self.resource_pending = False
+            self.resource_label.setText('◉  HOST RESOURCES\nUnavailable: ' + message)
             return
-            
-        self.refresh_btn.setText("⏳ Refreshing...")
-        self.refresh_btn.setEnabled(False)
-        
-        # Start background thread to prevent UI freezing
-        self.fetcher = ProcessFetcher(self.ssh_client)
-        self.fetcher.data_fetched.connect(self.on_data_fetched)
-        self.fetcher.error_occurred.connect(self.on_error_occurred)
-        self.fetcher.start()
+        if action == 'file_status':
+            self.status_pending = False; self.file_states = {}; self.update_file_buttons()
+            self.status.setText('Python status unavailable: ' + message); return
+        if not self.closing: QMessageBox.warning(self, 'Remote tool: ' + action, message)
 
-    def on_error_occurred(self, error_msg):
-        QMessageBox.warning(self, "Error", f"Failed to fetch processes:\n{error_msg}")
-        self.refresh_btn.setText("🔄 Refresh List")
-        self.refresh_btn.setEnabled(True)
+    def on_connected(self, host):
+        self.is_connected = True
+        self.file_panel.setEnabled(True)
+        self.file_timer.start(); self.resource_timer.start(); self.refresh_resources()
+        self.status.setText('Connected: ' + host.username + '@' + host.host)
+        self.terminal.setFocus()
 
-    def on_data_fetched(self, processes):
-        self.table.setRowCount(0)
-        
-        for parts in processes:
-            user, pid, cpu, mem, vsz, rss, tty, stat, start, time, cmd = parts
-            
-            row = self.table.rowCount()
-            self.table.insertRow(row)
-            
-            # Check if process is stopped/paused (STAT contains 'T')
-            is_paused = 'T' in stat
-            status_text = "⏸ Paused" if is_paused else "▶️ Running"
-            
-            self.table.setItem(row, 0, QTableWidgetItem(pid))
-            self.table.setItem(row, 1, QTableWidgetItem(f"{cpu}%"))
-            self.table.setItem(row, 2, QTableWidgetItem(f"{mem}%"))
-            self.table.setItem(row, 3, QTableWidgetItem(status_text))
-            self.table.setItem(row, 4, QTableWidgetItem(cmd))
-            
-            # Action buttons
-            action_widget = QWidget()
-            action_layout = QHBoxLayout(action_widget)
-            action_layout.setContentsMargins(6, 4, 6, 4)
-            action_layout.setSpacing(8)
-            
-            # Shared elegant button style
-            btn_base_style = "padding: 8px 12px; border-radius: 5px; font-weight: bold; border: none;"
-            
-            pause_btn = QPushButton("▶️ Resume" if is_paused else "⏸ Pause")
-            pause_btn.setCursor(Qt.PointingHandCursor)
-            pause_btn.setStyleSheet(btn_base_style + ("background-color: #2980b9; color: white;" if is_paused else "background-color: #d35400; color: white;"))
-            pause_btn.clicked.connect(lambda checked, p=pid, paused=is_paused: self.toggle_pause(p, paused))
-            
-            stop_btn = QPushButton("⏹ Stop")
-            stop_btn.setCursor(Qt.PointingHandCursor)
-            stop_btn.setStyleSheet(btn_base_style + "background-color: #c0392b; color: white;")
-            stop_btn.clicked.connect(lambda checked, p=pid: self.kill_process(p))
-            
-            restart_btn = QPushButton("🔄 Restart")
-            restart_btn.setCursor(Qt.PointingHandCursor)
-            restart_btn.setStyleSheet(btn_base_style + "background-color: #27ae60; color: white;")
-            restart_btn.clicked.connect(lambda checked, p=pid, c=cmd: self.restart_process(p, c))
-            
-            action_layout.addWidget(pause_btn)
-            action_layout.addWidget(stop_btn)
-            action_layout.addWidget(restart_btn)
-            self.table.setCellWidget(row, 5, action_widget)
-            
-        self.refresh_btn.setText("🔄 Refresh List")
-        self.refresh_btn.setEnabled(True)
+    def on_closed(self):
+        self.is_connected = False
+        self.file_panel.setEnabled(False); self.transfer_progress.hide()
+        self.file_timer.stop(); self.resource_timer.stop(); self.resource_pending = False
+        self.resource_label.setText('◉  HOST RESOURCES\nDisconnected')
+        self.file_states = {}; self.update_file_buttons()
+        self.status.setText('Connection failed — see error details above' if self.worker.has_failed else 'Disconnected')
 
-    def toggle_pause(self, pid, is_paused):
-        action_name = "Resume" if is_paused else "Pause"
-        signal = "-CONT" if is_paused else "-STOP"
-        
-        if QMessageBox.question(self, f"{action_name} Process", f"Are you sure you want to {action_name.lower()} PID {pid}?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
-            try:
-                self.ssh_client.exec_command(f"kill {signal} {pid}")
-                if self.parent() and hasattr(self.parent(), "show_toast"):
-                    self.parent().show_toast(f"Process {pid} {action_name.lower()}d.", "info")
-                QTimer.singleShot(500, self.refresh_data)
-            except Exception as e:
-                QMessageBox.warning(self, "Error", f"Could not {action_name.lower()} process:\n{e}")
+    def send_input(self, text):
+        if self.is_connected and not self.closing and self.worker.isRunning():
+            self.worker.actions.put(('send', text))
 
-    def kill_process(self, pid):
-        if QMessageBox.question(self, "Stop Process", f"Are you sure you want to stop PID {pid}?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
-            try:
-                self.ssh_client.exec_command(f"kill -9 {pid}")
-                if self.parent() and hasattr(self.parent(), "show_toast"):
-                    self.parent().show_toast(f"Process {pid} stopped.", "info")
-                QTimer.singleShot(500, self.refresh_data)
-            except Exception as e:
-                QMessageBox.warning(self, "Error", f"Could not kill process:\n{e}")
+    def ask_trust(self, host, algorithm, fingerprint):
+        if self.closing:
+            self.worker.answer = False; self.worker.trust_event.set(); return
+        answer = QMessageBox.question(self, 'Verify server identity',
+            f'Unknown server: {host}\nKey: {algorithm}\nFingerprint: {fingerprint}\n\n'
+            'Verify this fingerprint with your server administrator using another channel. Trust this key?',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        self.worker.answer = answer == QMessageBox.StandardButton.Yes and not self.closing
+        self.worker.trust_event.set()
 
-    def restart_process(self, pid, cmd):
-        if QMessageBox.question(self, "Restart Process", f"Restart this Python app?\nPID: {pid}", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
-            try:
-                # 1. Find the working directory of the process before killing it
-                stdin, stdout, _ = self.ssh_client.exec_command(f"readlink -e /proc/{pid}/cwd")
-                cwd = stdout.read().decode('utf-8').strip()
-                
-                # 2. Kill current process
-                self.ssh_client.exec_command(f"kill -9 {pid}")
-                
-                # 3. Re-run from the exact same directory in background
-                if cwd:
-                    run_cmd = f"cd {cwd} && nohup {cmd} >/dev/null 2>&1 &"
-                else:
-                    run_cmd = f"nohup {cmd} >/dev/null 2>&1 &"
-                    
-                self.ssh_client.exec_command(run_cmd)
-                
-                if self.parent() and hasattr(self.parent(), "show_toast"):
-                    self.parent().show_toast("App restarted successfully!", "success")
-                    
-                QTimer.singleShot(1000, self.refresh_data)
-            except Exception as e:
-                QMessageBox.warning(self, "Error", f"Could not restart process:\n{e}")
-
-
-class AddHostDialog(QDialog):
-    def __init__(self, parent=None, host: Optional[HostEntry] = None):
-        super().__init__(parent)
-        self.setWindowTitle("Add Host" if host is None else "Edit Host")
-        self.setModal(True)
-        self.setMinimumWidth(440)
-
-        self.name_edit = QLineEdit()
-        self.host_edit = QLineEdit()
-        self.port_edit = QLineEdit("22")
-        self.username_edit = QLineEdit()
-        self.password_edit = QLineEdit()
-        self.password_edit.setEchoMode(QLineEdit.Password)
-        self.use_key_check = QCheckBox("Use SSH Key")
-        self.key_path_edit = QLineEdit()
-        self.key_browse_btn = QPushButton("Browse...")
-
-        self.name_edit.setPlaceholderText("Friendly Name")
-        self.host_edit.setPlaceholderText("IP Address or Domain")
-        self.username_edit.setPlaceholderText("Username")
-        self.password_edit.setPlaceholderText("Password")
-        self.key_path_edit.setPlaceholderText("Private Key Path")
-
-        self.key_browse_btn.clicked.connect(self.browse_key)
-        self.use_key_check.stateChanged.connect(self.update_key_state)
-
-        form = QFormLayout()
-        form.addRow("Name:", self.name_edit)
-        form.addRow("Host / IP:", self.host_edit)
-        form.addRow("Port:", self.port_edit)
-        form.addRow("Username:", self.username_edit)
-        form.addRow("Password:", self.password_edit)
-        form.addRow(self.use_key_check)
-
-        key_row = QHBoxLayout()
-        key_row.addWidget(self.key_path_edit)
-        key_row.addWidget(self.key_browse_btn)
-        key_wrap = QWidget()
-        key_wrap.setLayout(key_row)
-        key_wrap.setContentsMargins(0, 0, 0, 0)
-        form.addRow("Key Path:", key_wrap)
-
-        btn_row = QHBoxLayout()
-        btn_row.addStretch(1)
-        cancel = QPushButton("Cancel")
-        save = QPushButton("Save")
-        save.setObjectName("primaryButton")
-        cancel.clicked.connect(self.reject)
-        save.clicked.connect(self.accept)
-        btn_row.addWidget(cancel)
-        btn_row.addWidget(save)
-
-        root = QVBoxLayout(self)
-        title = QLabel("Host Details")
-        title.setObjectName("sectionTitle")
-        root.addWidget(title)
-        root.addLayout(form)
-        root.addStretch(1)
-        root.addLayout(btn_row)
-
-        if host:
-            self.name_edit.setText(host.name)
-            self.host_edit.setText(host.host)
-            self.port_edit.setText(str(host.port))
-            self.username_edit.setText(host.username)
-            self.password_edit.setText(host.password)
-            self.use_key_check.setChecked(host.use_key)
-            self.key_path_edit.setText(host.key_path)
-        self.update_key_state()
-
-    def browse_key(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Select Private Key File")
+    def error(self, msg):
+        self.status.setText('Error: ' + msg)
+        if not self.closing: QMessageBox.warning(self, 'SSH / SFTP error', msg)
+    def refresh(self): self.worker.actions.put(('list', self.path))
+    def up(self): self.worker.actions.put(('list', posixpath.dirname(self.path) or '/'))
+    def show_files(self, path, entries):
+        self.path = path; self.path_label.setText(path)
+        self.file_states = {}; self.file_names = [n for n, d, size in entries if not d and n.endswith('.py')]
+        entries.sort(key=lambda x: (not x[1], x[0].lower()))
+        self.files.clearContents(); self.files.setRowCount(len(entries))
+        for row, (name, isdir, size) in enumerate(entries):
+            item = QTableWidgetItem(('📁 ' if isdir else '') + name)
+            item.setData(Qt.ItemDataRole.UserRole, (name, isdir)); self.files.setItem(row, 0, item)
+            self.files.setItem(row, 1, QTableWidgetItem('—' if isdir else format_bytes(size)))
+        self.filter_files(self.file_search.text())
+        self.update_file_buttons(); self.refresh_file_status()
+    def selected(self):
+        row = self.files.currentRow()
+        item = self.files.item(row, 0)
+        return item.data(Qt.ItemDataRole.UserRole) if item and not self.files.isRowHidden(row) else None
+    def open_entry(self, row, column):
+        name, isdir = self.files.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if isdir: self.worker.actions.put(('list', posixpath.join(self.path, name)))
+    def mkdir(self):
+        name, ok = QInputDialog.getText(self, 'New folder', 'Folder name:')
+        if ok and name and name not in ('.', '..') and '/' not in name:
+            self.worker.actions.put(('mkdir', posixpath.join(self.path, name), self.path))
+    def upload(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Upload file')
         if path:
-            self.key_path_edit.setText(path)
+            remote = posixpath.join(self.path, Path(path).name)
+            if QMessageBox.question(self, 'Upload', f'Upload to {remote}? An existing file may be overwritten.', defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                self.worker.actions.put(('upload', path, remote, self.path))
+    def download(self):
+        entry = self.selected()
+        if not entry or entry[1]: return
+        path, _ = QFileDialog.getSaveFileName(self, 'Save file', entry[0])
+        if path: self.worker.actions.put(('download', posixpath.join(self.path, entry[0]), path))
+    def delete(self):
+        entry = self.selected()
+        if not entry: return
+        if QMessageBox.question(self, 'Delete', f'Delete {entry[0]}? Directories must be empty.', defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.worker.actions.put(('delete', posixpath.join(self.path, entry[0]), entry[1], self.path))
+    def shutdown(self):
+        self.closing = True; self.worker.stop()
 
-    def update_key_state(self):
-        enabled = self.use_key_check.isChecked()
-        self.password_edit.setEnabled(not enabled)
-        self.key_path_edit.setEnabled(enabled)
-        self.key_browse_btn.setEnabled(enabled)
 
-    def get_data(self) -> HostEntry:
-        return HostEntry(
-            name=self.name_edit.text().strip(),
-            host=self.host_edit.text().strip(),
-            port=int(self.port_edit.text().strip() or "22"),
-            username=self.username_edit.text().strip(),
-            password=self.password_edit.text(),
-            use_key=self.use_key_check.isChecked(),
-            key_path=self.key_path_edit.text().strip(),
-        )
+def credential_id(host):
+    data = json.dumps([host.host.lower(), host.port, host.username, host.use_key, host.key_path], ensure_ascii=False)
+    return hashlib.sha256(data.encode('utf-8')).hexdigest()
+
+
+def credential_get(host):
+    import keyring
+    return keyring.get_password('Argus SSH', credential_id(host))
+
+
+def credential_set(host, secret):
+    import keyring
+    keyring.set_password('Argus SSH', credential_id(host), secret)
+
+
+def credential_delete(host):
+    import keyring
+    if keyring.get_password('Argus SSH', credential_id(host)) is not None:
+        keyring.delete_password('Argus SSH', credential_id(host))
+
+
+class LoginDialog(QDialog):
+    def __init__(self, parent, host, retry=False):
+        super().__init__(parent); self.setWindowTitle('SSH authentication')
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(('Authentication failed. Enter the updated secret.\n' if retry else '') + host.username + '@' + host.host))
+        layout.addWidget(QLabel('Private key passphrase (optional):' if host.use_key else 'Password (optional for SSH agent / default keys):'))
+        self.secret = QLineEdit(); self.secret.setEchoMode(QLineEdit.EchoMode.Password); layout.addWidget(self.secret)
+        self.remember = QCheckBox('Remember securely in the system credential store'); self.remember.setChecked(True); layout.addWidget(self.remember)
+        layout.addWidget(QLabel('Saved only after successful connection. Blank is not saved.'))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent=None, settings: Optional[AppSettings] = None):
-        super().__init__(parent)
-        self.setWindowTitle("Settings")
-        self.setModal(True)
-        self.setMinimumWidth(400)
-        self.settings = settings or AppSettings()
-
-        form = QFormLayout()
-
-        self.bg_btn = self.create_color_button(self.settings.background_color)
-        self.panel_btn = self.create_color_button(self.settings.panel_color)
-        self.text_btn = self.create_color_button(self.settings.text_color)
-        self.accent_btn = self.create_color_button(self.settings.accent_color)
-        self.border_btn = self.create_color_button(self.settings.border_color)
-        
-        self.font_spin = QSpinBox()
-        self.font_spin.setRange(8, 20)
-        self.font_spin.setValue(self.settings.font_size)
-        
-        self.hidden_check = QCheckBox("Show hidden files in SFTP")
-        self.hidden_check.setChecked(self.settings.show_hidden_files)
-
-        form.addRow("Background Color:", self.bg_btn)
-        form.addRow("Panel Color:", self.panel_btn)
-        form.addRow("Text Color:", self.text_btn)
-        form.addRow("Accent Color:", self.accent_btn)
-        form.addRow("Border Color:", self.border_btn)
-        form.addRow("Font Size:", self.font_spin)
-        form.addRow(self.hidden_check)
-
-        btn_row = QHBoxLayout()
-        btn_row.addStretch(1)
-        reset = QPushButton("Reset")
-        cancel = QPushButton("Cancel")
-        save = QPushButton("Save")
-        save.setObjectName("primaryButton")
-        reset.clicked.connect(self.reset_defaults)
-        cancel.clicked.connect(self.reject)
-        save.clicked.connect(self.accept)
-        btn_row.addWidget(reset)
-        btn_row.addWidget(cancel)
-        btn_row.addWidget(save)
-
-        root = QVBoxLayout(self)
-        title = QLabel("Customize Appearance")
-        title.setObjectName("sectionTitle")
-        root.addWidget(title)
-        root.addLayout(form)
-        root.addStretch(1)
-        root.addLayout(btn_row)
-
-    def create_color_button(self, hex_color: str) -> QPushButton:
-        btn = QPushButton()
-        btn.setFixedSize(60, 25)
-        btn.setCursor(Qt.PointingHandCursor)
-        self.set_button_color(btn, hex_color)
-        btn.clicked.connect(lambda _, b=btn: self.pick_color(b))
-        return btn
-
-    def set_button_color(self, btn: QPushButton, hex_color: str):
-        btn.color_hex = hex_color
-        btn.setStyleSheet(f"background-color: {hex_color}; border: 1px solid #555; border-radius: 4px;")
-
-    def pick_color(self, btn: QPushButton):
-        initial_color = QColor(btn.color_hex)
-        color = QColorDialog.getColor(initial_color, self, "Select Color")
-        if color.isValid():
-            self.set_button_color(btn, color.name())
-
-    def reset_defaults(self):
-        defaults = AppSettings()
-        self.set_button_color(self.bg_btn, defaults.background_color)
-        self.set_button_color(self.panel_btn, defaults.panel_color)
-        self.set_button_color(self.text_btn, defaults.text_color)
-        self.set_button_color(self.accent_btn, defaults.accent_color)
-        self.set_button_color(self.border_btn, defaults.border_color)
-        self.font_spin.setValue(defaults.font_size)
-        self.hidden_check.setChecked(defaults.show_hidden_files)
-
-    def get_settings(self) -> AppSettings:
-        return AppSettings(
-            background_color=self.bg_btn.color_hex,
-            panel_color=self.panel_btn.color_hex,
-            text_color=self.text_btn.color_hex,
-            accent_color=self.accent_btn.color_hex,
-            border_color=self.border_btn.color_hex,
-            font_size=self.font_spin.value(),
-            show_hidden_files=self.hidden_check.isChecked(),
-        )
-
-
-class DonateDialog(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Donate")
-        self.setModal(True)
-        self.setFixedSize(360, 480)
-
-        layout = QVBoxLayout(self)
-        layout.setAlignment(Qt.AlignCenter)
-        layout.setSpacing(15)
-
-        title = QLabel("Support the Developer")
-        title.setObjectName("sectionTitle")
-        title.setAlignment(Qt.AlignCenter)
-        layout.addWidget(title)
-
-        desc = QLabel("If you like Argus ssh, consider donating\nusing the Tether (USDT-TRC20) address below.")
-        desc.setAlignment(Qt.AlignCenter)
-        layout.addWidget(desc)
-
-        self.qr_label = QLabel()
-        self.qr_label.setAlignment(Qt.AlignCenter)
-        self.qr_label.setStyleSheet("background-color: #ffffff; border-radius: 10px; padding: 10px;")
-        
-        if HAS_QRCODE:
-            try:
-                qr = qrcode.QRCode(
-                    version=1,
-                    error_correction=qrcode.constants.ERROR_CORRECT_L,
-                    box_size=8,
-                    border=2,
-                )
-                qr.add_data(TETHER_WALLET_ADDRESS)
-                qr.make(fit=True)
-                img = qr.make_image(fill_color="black", back_color="white")
-                
-                buf = io.BytesIO()
-                img.save(buf, format="PNG")
-                pixmap = QPixmap()
-                pixmap.loadFromData(buf.getvalue())
-                self.qr_label.setPixmap(pixmap)
-            except Exception as e:
-                self.qr_label.setText(f"Error generating QR:\n{e}")
-        else:
-            self.qr_label.setText("QR Code feature requires 'qrcode' library.\n\nPlease install it using:\npip install qrcode[pil]")
-            self.qr_label.setStyleSheet("color: red; background-color: #2a2a2a; padding: 10px;")
-
-        layout.addWidget(self.qr_label)
-
-        address_label = QLabel("Tether (USDT) Address:")
-        address_label.setAlignment(Qt.AlignCenter)
-        layout.addWidget(address_label)
-
-        self.address_edit = QLineEdit(TETHER_WALLET_ADDRESS)
-        self.address_edit.setReadOnly(True)
-        self.address_edit.setAlignment(Qt.AlignCenter)
-        self.address_edit.setStyleSheet("padding: 8px; font-size: 11pt;")
-        layout.addWidget(self.address_edit)
-
-        copy_btn = QPushButton("Copy Wallet Address")
-        copy_btn.setObjectName("primaryButton")
-        copy_btn.setCursor(Qt.PointingHandCursor)
-        copy_btn.clicked.connect(self.copy_address)
-        layout.addWidget(copy_btn)
-
-    def copy_address(self):
-        clipboard = QApplication.clipboard()
-        clipboard.setText(TETHER_WALLET_ADDRESS)
-        if self.parent() and hasattr(self.parent(), "show_toast"):
-            self.parent().show_toast("Wallet address copied to clipboard!", "success")
-        else:
-            QMessageBox.information(self, "Copied", "Wallet address copied to clipboard!")
-
-
-class ShellReader(QThread):
-    output = pyqtSignal(str)
-    closed = pyqtSignal()
-    error = pyqtSignal(str)
-
-    def __init__(self, channel: paramiko.Channel):
-        super().__init__()
-        self.channel = channel
-        self._running = True
-
-    def clean_ansi(self, text: str) -> str:
-        text = re.sub(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)', '', text)
-        text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', text)
-        text = re.sub(r'\x1b[@-_]', '', text)
-        return text
-
-    def run(self):
-        try:
-            while self._running:
-                if self.channel.recv_ready():
-                    data = self.channel.recv(4096)
-                    if data:
-                        text = data.decode("utf-8", errors="ignore")
-                        self.output.emit(self.clean_ansi(text))
-                if self.channel.recv_stderr_ready():
-                    data = self.channel.recv_stderr(4096)
-                    if data:
-                        text = data.decode("utf-8", errors="ignore")
-                        self.output.emit(self.clean_ansi(text))
-                if self.channel.exit_status_ready():
-                    break
-                self.msleep(25)
-        except Exception as e:
-            self.error.emit(str(e))
-        finally:
-            self.closed.emit()
-
-    def stop(self):
-        self._running = False
-        try:
-            self.channel.close()
-        except Exception:
-            pass
-
-
-class TerminalWidget(QPlainTextEdit):
-    commandEntered = pyqtSignal(str)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setUndoRedoEnabled(False)
-        self.setLineWrapMode(QPlainTextEdit.NoWrap)
-
-        self.history: List[str] = []
-        self.history_index = 0
-        self._locked_pos = 0
-        self._draft_input = ""
-        self._pending_echoes: List[str] = []
-
-    def _replace_current_input(self, text: str):
-        before = self.toPlainText()[: self._locked_pos]
-        self.setPlainText(before + text)
-        cursor = self.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        self.setTextCursor(cursor)
-        self.ensureCursorVisible()
-
-    def _current_input(self) -> str:
-        return self.toPlainText()[self._locked_pos:]
-
-    def expect_echo(self, cmd: str):
-        cmd = cmd.strip()
-        if cmd:
-            self._pending_echoes.append(cmd)
-
-    def _strip_first_echo(self, text: str) -> str:
-        if not self._pending_echoes:
-            return text
-
-        pending = self._pending_echoes[0]
-        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-        lines = normalized.split("\n")
-
-        for i, line in enumerate(lines):
-            if pending not in line:
-                continue
-
-            stripped = line.strip()
-            if stripped == pending:
-                lines.pop(i)
-                self._pending_echoes.pop(0)
-                return "\n".join(lines)
-
-            idx = line.rfind(pending)
-            if idx != -1:
-                new_line = line[:idx] + line[idx + len(pending):]
-                lines[i] = new_line
-                if not new_line.strip():
-                    lines.pop(i)
-                self._pending_echoes.pop(0)
-                return "\n".join(lines)
-
-        return text
-
-    def append_remote_output(self, text: str):
-        if not text:
-            return
-
-        text = self._strip_first_echo(text)
-        text = text.replace('\r\n', '\n').replace('\r', '\n')
-        if not text:
-            return
-
-        cursor = self.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        self.setTextCursor(cursor)
-        self.insertPlainText(text)
-
-        self._locked_pos = self.textCursor().position()
-        self.ensureCursorVisible()
-
-    def clear_terminal(self):
-        self.clear()
-        self._locked_pos = 0
-        self._draft_input = ""
-        self._pending_echoes.clear()
-
-    def keyPressEvent(self, event):
-        cursor = self.textCursor()
-
-        if event.isAutoRepeat() and event.key() in (Qt.Key_Up, Qt.Key_Down):
-            return
-
-        if cursor.position() < self._locked_pos:
-            cursor.movePosition(QTextCursor.End)
-            self.setTextCursor(cursor)
-
-        if event.key() in (Qt.Key_Backspace, Qt.Key_Left):
-            if self.textCursor().position() <= self._locked_pos:
-                return
-
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            cmd = self._current_input().rstrip("\n")
-
-            cursor = self.textCursor()
-            cursor.movePosition(QTextCursor.End)
-            self.setTextCursor(cursor)
-            self.insertPlainText("\n")
-
-            if cmd.strip():
-                self.history.append(cmd.strip())
-                self.history_index = len(self.history)
-                self._draft_input = ""
-                self.expect_echo(cmd)
-
-            self._locked_pos = self.textCursor().position()
-            self.commandEntered.emit(cmd)
-            event.accept()
-            return
-
-        if event.key() == Qt.Key_Up:
-            if self.history:
-                if self.history_index == len(self.history):
-                    self._draft_input = self._current_input()
-                self.history_index = max(0, self.history_index - 1)
-                self._replace_current_input(self.history[self.history_index])
-            return
-
-        if event.key() == Qt.Key_Down:
-            if self.history:
-                self.history_index = min(len(self.history), self.history_index + 1)
-                if self.history_index < len(self.history):
-                    self._replace_current_input(self.history[self.history_index])
-                else:
-                    self._replace_current_input(self._draft_input)
-            return
-
-        super().keyPressEvent(event)
-
-
-class SFTPWorker(QThread):
-    loaded = pyqtSignal(list, str)
-    error = pyqtSignal(str)
-
-    def __init__(self, sftp: paramiko.SFTPClient, path: str, show_hidden: bool = False):
-        super().__init__()
-        self.sftp = sftp
-        self.path = path
-        self.show_hidden = show_hidden
-
-    def run(self):
-        try:
-            items = []
-            for attr in self.sftp.listdir_attr(self.path):
-                if not self.show_hidden and attr.filename.startswith("."):
-                    continue
-                items.append(attr)
-            self.loaded.emit(items, self.path)
-        except Exception as e:
-            self.error.emit(str(e))
-
-
-def human_size(num: int) -> str:
-    step = 1024.0
-    units = ["B", "KB", "MB", "GB", "TB"]
-    value = float(num)
-    for unit in units:
-        if value < step:
-            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
-        value /= step
-    return f"{value:.1f} PB"
-
-
-def human_time(epoch: float) -> str:
-    from datetime import datetime
-    try:
-        return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M")
-    except Exception:
-        return "-"
-
-
-class RemotePanel(QWidget):
-    def __init__(self, settings: AppSettings, parent=None):
-        super().__init__(parent)
-        self.client: Optional[paramiko.SSHClient] = None
-        self.sftp: Optional[paramiko.SFTPClient] = None
-        self.shell_channel: Optional[paramiko.Channel] = None
-        self.shell_reader: Optional[ShellReader] = None
-        self.current_path = "."
-        self.settings = settings
-        self._sftp_request_id = 0
-
-        self.path_label = QLabel("Disconnected")
-        self.path_label.setObjectName("pathLabel")
-
-        self.back_btn = QPushButton("Up")
-        self.refresh_btn = QPushButton("Refresh")
-        self.new_folder_btn = QPushButton("New Folder")
-        self.upload_btn = QPushButton("Upload")
-        self.download_btn = QPushButton("Download")
-        self.delete_btn = QPushButton("Delete")
-        
-        # --- Python App Menu Button Setup ---
-        self.python_app_btn = QPushButton("🐍 Python App")
-        self.python_app_btn.setObjectName("pythonMenuButton")
-        self.python_app_btn.setCursor(Qt.PointingHandCursor)
-        self.python_app_btn.setStyleSheet("font-weight: bold;")
-        
-        self.python_menu = QMenu(self.python_app_btn)
-        self.action_run_py = self.python_menu.addAction("▶️ Run Python Code (Selected File)")
-        self.action_monitor = self.python_menu.addAction("📊 Monitoring")
-        
-        # Connect Actions
-        self.action_run_py.triggered.connect(self.run_selected_python)
-        self.action_monitor.triggered.connect(self.open_python_monitor)
-        
-        self.python_app_btn.setMenu(self.python_menu)
-        # -------------------------------------
-        
-        for btn in [self.back_btn, self.refresh_btn, self.new_folder_btn, self.upload_btn, self.download_btn, self.delete_btn]:
-            btn.setCursor(Qt.PointingHandCursor)
-
-        self.back_btn.clicked.connect(self.go_up)
-        self.refresh_btn.clicked.connect(self.refresh_sftp)
-        self.new_folder_btn.clicked.connect(self.create_folder)
-        self.upload_btn.clicked.connect(self.upload_file)
-        self.download_btn.clicked.connect(self.download_selected)
-        self.delete_btn.clicked.connect(self.delete_selected)
-
-        top_bar = QVBoxLayout()
-        top_bar.setContentsMargins(0, 0, 0, 4)
-        top_bar.setSpacing(8)
-
-        title_row = QHBoxLayout()
-        title = QLabel("File & Terminal Manager")
-        title.setObjectName("sectionTitle")
-        title_row.addWidget(title)
-        title_row.addStretch(1)
-        
-        # Add Python Menu to Top Right
-        title_row.addWidget(self.python_app_btn)
-        
-        top_bar.addLayout(title_row)
-        top_bar.addWidget(self.path_label)
-
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(self.back_btn)
-        btn_row.addWidget(self.refresh_btn)
-        btn_row.addWidget(self.new_folder_btn)
-        btn_row.addWidget(self.upload_btn)
-        btn_row.addWidget(self.download_btn)
-        btn_row.addWidget(self.delete_btn)
-        btn_row.addStretch(1)
-        
-        top_bar.addLayout(btn_row)
-
-        self.file_table = QTableWidget(0, 4)
-        self.file_table.setHorizontalHeaderLabels(["Name", "Type", "Size", "Modified"])
-        self.file_table.horizontalHeader().setStretchLastSection(True)
-        self.file_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.file_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.file_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.file_table.doubleClicked.connect(self.on_double_click)
-
-        self.terminal_output = TerminalWidget()
-        self.terminal_output.commandEntered.connect(self.send_command)
-
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 3, 0)
-        left_layout.addWidget(QLabel("Remote Files:"))
-        left_layout.addWidget(self.file_table, 1)
-
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(3, 0, 0, 0)
-        right_layout.addWidget(QLabel("Live Terminal:"))
-        right_layout.addWidget(self.terminal_output, 1)
-
-        splitter = QSplitter(Qt.Horizontal)
-        splitter.addWidget(left)
-        splitter.addWidget(right)
-        splitter.setSizes([500, 640])
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(6, 6, 6, 6)
-        root.addLayout(top_bar)
-        root.addWidget(splitter, 1)
-
-        self.set_remote_state(False)
-
-    def set_settings(self, settings: AppSettings):
-        self.settings = settings
-        if self.client:
-            QTimer.singleShot(0, self.refresh_sftp)
-
-    def set_remote_state(self, connected: bool):
-        # Enable/Disable all action buttons based on connection
-        for widget in [self.back_btn, self.refresh_btn, self.new_folder_btn, self.upload_btn, self.download_btn, self.delete_btn, self.python_app_btn]:
-            widget.setEnabled(connected)
-            
-        self.terminal_output.setEnabled(True)
-        if not connected:
-            self.path_label.setText("Disconnected")
-            self.file_table.setRowCount(0)
-            self.terminal_output.clear_terminal()
-            self.terminal_output.append_remote_output("No active connection.\n")
-
-    # --- Python App Menu Actions ---
-    def run_selected_python(self):
-        if not self.sftp or not self.client:
-            return
-            
-        name = self.selected_name()
-        if not name or self.selected_is_dir() or not name.endswith('.py'):
-            win = self.window()
-            if win and hasattr(win, "show_toast"):
-                win.show_toast("Please select a .py file from the SFTP list first.", "error")
-            return
-
-        remote_path = posixpath.join(self.current_path, name) if self.current_path != "." else name
-        log_file = f"{name}.log"
-        
-        # Execute using nohup in background, redirecting output so GUI doesn't freeze
-        cmd = f'cd "{self.current_path}" && nohup python3 "{name}" > "{log_file}" 2>&1 &'
-        
-        try:
-            self.client.exec_command(cmd)
-            win = self.window()
-            if win and hasattr(win, "show_toast"):
-                win.show_toast(f"Started '{name}' in background!", "success")
-                
-            # Refresh directory after 1.5 seconds to show the new .log file
-            QTimer.singleShot(1500, self.refresh_sftp)
-        except Exception as e:
-            win = self.window()
-            if win and hasattr(win, "show_toast"):
-                win.show_toast(f"Failed to run script: {e}", "error")
-
-    def open_python_monitor(self):
-        if not self.client:
-            return
-        dialog = PythonMonitorDialog(self, self.client)
-        dialog.exec_()
-    # -------------------------------
-
-    def connect_host(self, entry: HostEntry):
-        self.disconnect_host()
-        try:
-            client = paramiko.SSHClient()
-            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-
-            connect_kwargs = dict(
-                hostname=entry.host,
-                port=entry.port,
-                username=entry.username,
-                timeout=15,
-                banner_timeout=15,
-                auth_timeout=15,
-            )
-
-            if entry.use_key and entry.key_path:
-                key_path = os.path.expanduser(entry.key_path)
-                key = None
-                errors = []
-                for key_loader in (
-                    paramiko.RSAKey.from_private_key_file,
-                    paramiko.Ed25519Key.from_private_key_file,
-                    paramiko.ECDSAKey.from_private_key_file,
-                ):
-                    try:
-                        key = key_loader(key_path)
-                        break
-                    except Exception as e:
-                        errors.append(str(e))
-                if key is None:
-                    raise RuntimeError("Failed to load SSH Key.")
-                connect_kwargs["pkey"] = key
-            else:
-                connect_kwargs["password"] = entry.password
-
-            client.connect(**connect_kwargs)
-            self.client = client
-            self.sftp = client.open_sftp()
-            
-            self.shell_channel = client.invoke_shell(term="xterm") 
-            try:
-                self.shell_channel.send("stty -echo 2>/dev/null || true\n")
-            except Exception:
-                pass
-            self.shell_reader = ShellReader(self.shell_channel)
-            self.shell_reader.output.connect(self.terminal_output.append_remote_output)
-            self.shell_reader.error.connect(self.terminal_output.append_remote_output)
-            self.shell_reader.closed.connect(self.on_shell_closed)
-            self.shell_reader.start()
-
-            self.terminal_output.clear_terminal()
-            self.set_remote_state(True)
-            self.current_path = "."
-            self.refresh_sftp()
-            
-            if self.window() and hasattr(self.window(), 'show_toast'):
-                self.window().show_toast(f"Connected to {entry.name}", "success")
-                
-        except Exception as e:
-            self.disconnect_host()
-            raise RuntimeError(f"Connection Failed: {e}")
-
-    def disconnect_host(self):
-        try:
-            if self.shell_reader:
-                self.shell_reader.stop()
-                self.shell_reader.wait(1000)
-        except Exception:
-            pass
-        self.shell_reader = None
-        try:
-            if self.shell_channel:
-                self.shell_channel.close()
-        except Exception:
-            pass
-        self.shell_channel = None
-        try:
-            if self.sftp:
-                self.sftp.close()
-        except Exception:
-            pass
-        self.sftp = None
-        try:
-            if self.client:
-                self.client.close()
-        except Exception:
-            pass
-        self.client = None
-        self.set_remote_state(False)
-
-    def on_shell_closed(self):
-        self.terminal_output.append_remote_output("\n[Terminal session closed]\n")
-
-    def send_command(self, cmd: str):
-        if not self.shell_channel:
-            return
-        try:
-            self.shell_channel.send(cmd + "\n")
-        except Exception as e:
-            if self.window() and hasattr(self.window(), 'show_toast'):
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast(f"Terminal Error: {e}", "error")
-
-    def refresh_sftp(self):
-        if not self.sftp:
-            return
-        self._sftp_request_id += 1
-        request_id = self._sftp_request_id
-        self.path_label.setText(f"Path: {self.current_path}")
-        self.worker = SFTPWorker(self.sftp, self.current_path, self.settings.show_hidden_files)
-        self.worker.loaded.connect(lambda items, path, rid=request_id: self._handle_sftp_loaded(rid, items, path))
-        self.worker.error.connect(lambda msg, rid=request_id: self._handle_sftp_error(rid, msg))
-        self.worker.start()
-
-    def _handle_sftp_loaded(self, request_id: int, items, path: str):
-        if request_id != self._sftp_request_id:
-            return
-        self.populate_files(items, path)
-
-    def _handle_sftp_error(self, request_id: int, msg: str):
-        if request_id != self._sftp_request_id:
-            return
-        win = self.window()
-        if win and hasattr(win, 'show_toast'):
-            win.show_toast(f"SFTP Error: {msg}", "error")
-
-    def populate_files(self, items, path: str):
-        self.current_path = path
-        display_path = "/" if path in (".", "") else path
-        self.path_label.setText(f"Path: {display_path}")
-        self.file_table.setRowCount(0)
-
-        if not items:
-            self.file_table.setRowCount(1)
-            self.file_table.setItem(0, 0, QTableWidgetItem("This folder is empty"))
-            self.file_table.setItem(0, 1, QTableWidgetItem("-"))
-            self.file_table.setItem(0, 2, QTableWidgetItem("-"))
-            self.file_table.setItem(0, 3, QTableWidgetItem("-"))
-            return
-
-        def item_sort_key(attr):
-            is_dir = stat.S_ISDIR(attr.st_mode)
-            return (0 if is_dir else 1, attr.filename.lower())
-
-        for attr in sorted(items, key=item_sort_key):
-            row = self.file_table.rowCount()
-            self.file_table.insertRow(row)
-
-            is_dir = stat.S_ISDIR(attr.st_mode)
-            name = attr.filename
-            ftype = "Folder" if is_dir else "File"
-            size = "<DIR>" if is_dir else human_size(attr.st_size)
-            mtime = human_time(attr.st_mtime)
-
-            cells = [name, ftype, size, mtime]
-            for col, value in enumerate(cells):
-                cell = QTableWidgetItem(value)
-                if col == 0 and is_dir:
-                    cell.setText("📁 " + value)
-                elif col == 0:
-                    cell.setText("📄 " + value)
-                self.file_table.setItem(row, col, cell)
-
-    def selected_name(self) -> Optional[str]:
-        rows = self.file_table.selectionModel().selectedRows()
-        if not rows:
-            return None
-        row = rows[0].row()
-        item = self.file_table.item(row, 0)
-        if not item:
-            return None
-        text = item.text().replace("📁 ", "").replace("📄 ", "")
-        if text == "This folder is empty":
-            return None
-        return text
-
-    def selected_is_dir(self) -> bool:
-        rows = self.file_table.selectionModel().selectedRows()
-        if not rows:
-            return False
-        row = rows[0].row()
-        item = self.file_table.item(row, 1)
-        return bool(item and item.text() == "Folder")
-
-    def on_double_click(self):
-        if self.selected_is_dir():
-            name = self.selected_name()
-            if not name:
-                return
-            new_path = posixpath.join(self.current_path, name) if self.current_path != "." else name
-            self.current_path = new_path
-            self.refresh_sftp()
-        else:
-            self.download_selected()
-
-    def go_up(self):
-        if self.current_path in (".", "/"):
-            return
-        parent = posixpath.dirname(self.current_path.rstrip("/"))
-        self.current_path = parent if parent else "."
-        self.refresh_sftp()
-
-    def create_folder(self):
-        if not self.sftp: return
-        name, ok = QInputDialog.getText(self, "New Folder", "Enter folder name:")
-        if ok and name:
-            remote_path = posixpath.join(self.current_path, name) if self.current_path != "." else name
-            try:
-                self.sftp.mkdir(remote_path)
-                self.refresh_sftp()
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast(f"Folder '{name}' created successfully", "success")
-            except Exception as e:
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast(f"Failed to create folder: {e}", "error")
-
-    def upload_file(self):
-        if not self.sftp:
-            return
-        local_path, _ = QFileDialog.getOpenFileName(self, "Select File to Upload")
-        if not local_path:
-            return
-        remote_name = os.path.basename(local_path)
-        remote_path = posixpath.join(self.current_path, remote_name) if self.current_path != "." else remote_name
-        try:
-            self.sftp.put(local_path, remote_path)
-            self.refresh_sftp()
-            if hasattr(self.window(), 'show_toast'):
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast(f"'{remote_name}' uploaded successfully!", "info")
-        except Exception as e:
-            if hasattr(self.window(), 'show_toast'):
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast(f"Upload Error: {e}", "error")
-
-    def download_selected(self):
-        if not self.sftp:
-            return
-        name = self.selected_name()
-        if not name:
-            return
-        if self.selected_is_dir():
-            if hasattr(self.window(), 'show_toast'):
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast("Folder download is not supported.", "error")
-            return
-        remote_path = posixpath.join(self.current_path, name) if self.current_path != "." else name
-        local_path, _ = QFileDialog.getSaveFileName(self, "Save File", name)
-        if not local_path:
-            return
-        try:
-            self.sftp.get(remote_path, local_path)
-            if hasattr(self.window(), 'show_toast'):
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast(f"'{name}' downloaded successfully!", "info")
-        except Exception as e:
-            if hasattr(self.window(), 'show_toast'):
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast(f"Download Error: {e}", "error")
-
-    def delete_selected(self):
-        if not self.sftp:
-            return
-        name = self.selected_name()
-        if not name:
-            return
-        if QMessageBox.question(self, "Delete", f"Are you sure you want to delete '{name}'?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
-            return
-        remote_path = posixpath.join(self.current_path, name) if self.current_path != "." else name
-        try:
-            if self.selected_is_dir():
-                self.sftp.rmdir(remote_path)
-            else:
-                self.sftp.remove(remote_path)
-            self.refresh_sftp()
-            if hasattr(self.window(), 'show_toast'):
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast(f"'{name}' deleted successfully", "info")
-        except Exception as e:
-            if hasattr(self.window(), 'show_toast'):
-                win = self.window()
-                if win and hasattr(win, "show_toast"):
-                    win.show_toast(f"Delete Error: {e}", "error")
+    def __init__(self, parent):
+        super().__init__(parent); self.setWindowTitle('Settings • Argus SSH'); self.resize(500, 360)
+        layout = QVBoxLayout(self); tabs = QTabWidget(); layout.addWidget(tabs)
+        appearance = QWidget(); form = QFormLayout(appearance)
+        self.theme = QComboBox(); self.theme.addItems(['Midnight', 'Ocean', 'Light'])
+        self.theme.setCurrentText(parent.settings.value('theme', 'Midnight'))
+        self.font = QSpinBox(); self.font.setRange(8, 20); self.font.setValue(safe_font_size(parent.settings))
+        form.addRow('Theme', self.theme); form.addRow('Terminal font size', self.font); tabs.addTab(appearance, 'Appearance')
+        security = QWidget(); sec = QVBoxLayout(security)
+        info = QLabel('Passwords and key passphrases use the system credential store, not hosts.json.\nRemove the saved credential for the selected host:'); info.setWordWrap(True); sec.addWidget(info)
+        forget = QPushButton('Forget selected host credential'); forget.clicked.connect(parent.forget_credential); sec.addWidget(forget); sec.addStretch(); tabs.addTab(security, 'Security')
+        about = QWidget(); ab = QVBoxLayout(about)
+        title = QLabel('ARGUS SSH'); title.setObjectName('aboutTitle'); ab.addWidget(title)
+        text = QLabel('A workspace for managing your remote servers. Connect securely over SSH, work in an interactive terminal, browse and transfer files with SFTP, monitor host resources, manage Python processes, and keep frequently used commands close at hand.')
+        text.setWordWrap(True); ab.addWidget(text)
+        creator = QLabel('Created by <b>wtfchampion</b><br><br>GitHub: <a href="https://github.com/wtfchampion">github.com/wtfchampion</a><br>Telegram channel: <a href="https://t.me/Champ_Studio">t.me/Champ_Studio</a>')
+        creator.setTextFormat(Qt.TextFormat.RichText); creator.setOpenExternalLinks(True); creator.setWordWrap(True); ab.addWidget(creator); ab.addStretch(); tabs.addTab(about, 'About')
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
+
+
+def apply_appearance(app, theme):
+    workspace_appearance(app, theme)
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
-        super().__init__()
-        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
-        self.resize(1480, 880)
-
-        self.hosts: List[HostEntry] = HostStore.load()
-        self.settings: AppSettings = SettingsStore.load()
-        self.current_index: Optional[int] = None
-        self._toasts: List[QWidget] = []
-
-        self.root = QWidget()
-        self.setCentralWidget(self.root)
-        self.layout = QHBoxLayout(self.root)
-        self.layout.setContentsMargins(0, 0, 0, 0)
-        self.layout.setSpacing(0)
-
-        self.sidebar = QFrame()
-        self.sidebar.setObjectName("sidebar")
-        self.sidebar.setMinimumWidth(300)
-        self.sidebar_layout = QVBoxLayout(self.sidebar)
-        self.sidebar_layout.setContentsMargins(14, 14, 14, 14)
-        self.sidebar_layout.setSpacing(10)
-
-        brand = QLabel(APP_NAME)
-        brand.setObjectName("brandLabel")
-        subtitle = QLabel("Manage your servers")
-        subtitle.setObjectName("subtitleLabel")
-
-        self.add_host_btn = QPushButton("+ Add New Host")
-        self.add_host_btn.setObjectName("primaryButton")
-        self.add_host_btn.clicked.connect(self.add_host)
-
-        self.settings_btn = QPushButton("App Settings")
-        self.settings_btn.clicked.connect(self.open_settings)
-
-        self.edit_host_btn = QPushButton("Edit")
-        self.remove_host_btn = QPushButton("Remove")
-        self.connect_btn = QPushButton("Connect")
-        self.connect_btn.setObjectName("connectButton")
-        self.disconnect_btn = QPushButton("Disconnect")
-
-        for btn in [self.edit_host_btn, self.remove_host_btn, self.connect_btn, self.disconnect_btn, self.settings_btn]:
-            btn.setCursor(Qt.PointingHandCursor)
-
-        self.edit_host_btn.clicked.connect(self.edit_host)
-        self.remove_host_btn.clicked.connect(self.remove_host)
-        self.connect_btn.clicked.connect(self.connect_selected)
-        self.disconnect_btn.clicked.connect(self.disconnect_selected)
-
-        action_row = QGridLayout()
-        action_row.addWidget(self.connect_btn, 0, 0, 1, 2)
-        action_row.addWidget(self.disconnect_btn, 1, 0, 1, 2)
-        action_row.addWidget(self.edit_host_btn, 2, 0)
-        action_row.addWidget(self.remove_host_btn, 2, 1)
-
-        self.host_list = QListWidget()
-        self.host_list.itemClicked.connect(self.on_host_clicked)
-        self.host_list.itemDoubleClicked.connect(lambda _: self.connect_selected())
-
-        credits = QLabel(
-            "Developer:\n"
-            "Telegram: champ_studio\n"
-            "GitHub: wtfchampion"
-        )
-        credits.setObjectName("creditsLabel")
-
-        self.status_label = QLabel("No host selected.")
-        self.status_label.setObjectName("statusLabel")
-
-        self.sidebar_layout.addWidget(brand)
-        self.sidebar_layout.addWidget(subtitle)
-        self.sidebar_layout.addWidget(self.add_host_btn)
-        self.sidebar_layout.addWidget(self.settings_btn)
-        self.sidebar_layout.addLayout(action_row)
-        self.sidebar_layout.addWidget(QLabel("Saved Hosts:"))
-        self.sidebar_layout.addWidget(self.host_list, 1)
-        self.sidebar_layout.addWidget(self.status_label)
-        self.sidebar_layout.addWidget(credits)
-
-        self.stack = QStackedWidget()
-        self.empty_page = self.build_empty_page()
-        self.remote_panel = RemotePanel(self.settings)
-        self.stack.addWidget(self.empty_page)
-        self.stack.addWidget(self.remote_panel)
-        self.stack.setCurrentWidget(self.empty_page)
-
-        self.layout.addWidget(self.sidebar)
-        self.layout.addWidget(self.stack, 1)
-
-        self._toasts = []
-        self.build_toolbar()
-        self.apply_theme(self.settings)
-        self.refresh_host_list()
-
-    def show_toast(self, message, type_="success"):
-        self.statusBar().showMessage(message, 2500)
-        try:
-            toast = ToastNotification(self, message, type_)
-            self._toasts.append(toast)
-            def _cleanup(*_):
-                try:
-                    self._toasts.remove(toast)
-                except ValueError:
-                    pass
-            toast.destroyed.connect(_cleanup)
-            toast.raise_()
-        except Exception:
-            pass
-
-    def build_toolbar(self):
-        tb = QToolBar()
-        tb.setMovable(False)
-        tb.setIconSize(QSize(18, 18))
-        self.addToolBar(tb)
-
-        about_btn = QPushButton("About")
-        about_btn.setCursor(Qt.PointingHandCursor)
-        about_btn.clicked.connect(self.show_about)
-        tb.addWidget(about_btn)
-
-        donate_btn = QPushButton("Donate")
-        donate_btn.setCursor(Qt.PointingHandCursor)
-        donate_btn.clicked.connect(self.show_donate)
-        tb.addWidget(donate_btn)
-
-        buy_host_btn = QPushButton("Buy Host")
-        buy_host_btn.setCursor(Qt.PointingHandCursor)
-        buy_host_btn.clicked.connect(self.open_buy_host)
-        tb.addWidget(buy_host_btn)
-
-    def open_buy_host(self):
-        """Open the host purchase Telegram channel"""
-        url = "https://t.me/Core_Host"
-        try:
-            webbrowser.open(url)
-            self.show_toast("Opening Core_Host in browser...", "info")
+        super().__init__(); self.setWindowTitle('Argus SSH'); self.resize(1300, 800)
+        self.settings = QSettings('ArgusSSH', 'ArgusSSH')
+        self.sessions = []; self.hosts = []; self.load_failed = False
+        try: self.hosts = load_hosts()
         except Exception as e:
-            QMessageBox.warning(
-                self,
-                "Browser Error",
-                f"Could not open the link automatically.\n\nPlease visit:\n{url}\n\nError: {str(e)}"
-            )
-
-    def build_empty_page(self):
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setAlignment(Qt.AlignCenter)
-
-        title = QLabel("Welcome to Argus SSH")
-        title.setObjectName("heroTitle")
-        desc = QLabel("Select a host from the sidebar or add a new one to begin.")
-        desc.setObjectName("heroDesc")
-        desc.setAlignment(Qt.AlignCenter)
-
-        layout.addWidget(title)
-        layout.addWidget(desc)
-        return widget
-
-    def apply_theme(self, settings: AppSettings):
-        self.settings = settings
-        self.setFont(QFont("Segoe UI", settings.font_size))
-        self.remote_panel.set_settings(settings)
-
-        qss = f"""
-            QMainWindow, QWidget {{
-                background: {settings.background_color};
-                color: {settings.text_color};
-                font-family: 'Segoe UI';
-                font-size: {settings.font_size}pt;
-            }}
-            QDialog, QMessageBox {{
-                background: {settings.background_color};
-                color: {settings.text_color};
-            }}
-            #sidebar {{
-                background: {settings.panel_color};
-                border-right: 1px solid {settings.border_color};
-            }}
-            #brandLabel {{
-                font-size: 18pt;
-                font-weight: 700;
-                color: {settings.text_color};
-            }}
-            #subtitleLabel, #statusLabel, #creditsLabel, #heroDesc, #pathLabel {{
-                color: {settings.text_color};
-                opacity: 0.9;
-            }}
-            #heroTitle {{
-                font-size: 28pt;
-                font-weight: 700;
-                color: {settings.text_color};
-            }}
-            QLabel#sectionTitle {{
-                font-size: 14pt;
-                font-weight: 700;
-                color: {settings.text_color};
-            }}
-            QPushButton {{
-                background: {settings.panel_color};
-                border: 1px solid {settings.border_color};
-                padding: 9px 14px;
-                border-radius: 8px;
-                color: {settings.text_color};
-            }}
-            QPushButton:hover {{
-                background: #2a2d35;
-            }}
-            QPushButton:pressed {{
-                background: #111;
-            }}
-            QPushButton#primaryButton, QPushButton#connectButton {{
-                background: {settings.accent_color};
-                border: none;
-                color: #000000;
-                font-weight: bold;
-            }}
-            QPushButton#primaryButton:hover, QPushButton#connectButton:hover {{
-                background: #d9b84c;
-            }}
-            QPushButton#pythonMenuButton {{
-                background: #2e7d32;
-                color: white;
-                border: none;
-                padding: 6px 12px;
-            }}
-            QPushButton#pythonMenuButton::menu-indicator {{
-                image: none;
-            }}
-            QPushButton#pythonMenuButton:hover {{
-                background: #388e3c;
-            }}
-            QMenu {{
-                background-color: {settings.panel_color};
-                color: {settings.text_color};
-                border: 1px solid {settings.border_color};
-            }}
-            QMenu::item {{
-                padding: 6px 20px 6px 20px;
-            }}
-            QMenu::item:selected {{
-                background-color: {settings.accent_color};
-                color: #000;
-            }}
-            QListWidget, QTableWidget, QPlainTextEdit, QLineEdit, QSpinBox {{
-                background: {settings.panel_color};
-                border: 1px solid {settings.border_color};
-                border-radius: 8px;
-                selection-background-color: {settings.accent_color};
-                selection-color: #000;
-                color: {settings.text_color};
-                padding: 4px;
-            }}
-            QTableWidget::item:selected, QListWidget::item:selected {{
-                background: {settings.accent_color};
-                color: #000000;
-            }}
-            QHeaderView::section {{
-                background: {settings.panel_color};
-                padding: 8px;
-                border: none;
-                border-bottom: 1px solid {settings.border_color};
-                color: {settings.text_color};
-                font-weight: 600;
-            }}
-            QToolBar {{
-                background: {settings.panel_color};
-                border-bottom: 1px solid {settings.border_color};
-                spacing: 8px;
-                padding: 6px;
-            }}
-            QSplitter::handle {{
-                background: {settings.border_color};
-                width: 2px;
-            }}
-        """
-        QApplication.instance().setStyleSheet(qss)
-
-    def refresh_host_list(self):
-        self.host_list.clear()
-        for host in self.hosts:
-            item = QListWidgetItem(f"{host.name}   •   {host.host}:{host.port}")
-            item.setData(Qt.UserRole, host)
-            self.host_list.addItem(item)
-
-    def selected_host(self) -> Optional[HostEntry]:
-        item = self.host_list.currentItem()
-        if not item:
-            return None
-        return item.data(Qt.UserRole)
-
-    def selected_index(self) -> Optional[int]:
-        row = self.host_list.currentRow()
-        if row < 0:
-            return None
-        return row
-
-    def add_host(self):
-        dlg = AddHostDialog(self)
-        if dlg.exec_() == QDialog.Accepted:
-            host = dlg.get_data()
-            if not host.name or not host.host or not host.username:
-                QMessageBox.warning(self, "Missing Information", "Please fill Name, Host/IP, and Username.")
-                return
-            self.hosts.append(host)
-            HostStore.save(self.hosts)
-            self.refresh_host_list()
-
-    def edit_host(self):
-        idx = self.selected_index()
-        if idx is None:
-            return
-        dlg = AddHostDialog(self, self.hosts[idx])
-        if dlg.exec_() == QDialog.Accepted:
-            host = dlg.get_data()
-            if not host.name or not host.host or not host.username:
-                QMessageBox.warning(self, "Missing Information", "Please fill Name, Host/IP, and Username.")
-                return
-            self.hosts[idx] = host
-            HostStore.save(self.hosts)
-            self.refresh_host_list()
-
-    def remove_host(self):
-        idx = self.selected_index()
-        if idx is None:
-            return
-        host = self.hosts[idx]
-        if QMessageBox.question(self, "Remove Host", f"Remove server '{host.name}'?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
-            return
-        self.hosts.pop(idx)
-        HostStore.save(self.hosts)
-        self.refresh_host_list()
-        self.stack.setCurrentWidget(self.empty_page)
-        self.status_label.setText("No host selected.")
-
-    def on_host_clicked(self, item: QListWidgetItem):
-        host = item.data(Qt.UserRole)
-        self.status_label.setText(f"Selected: {host.name}")
-
-    def connect_selected(self):
-        host = self.selected_host()
-        if not host:
-            self.show_toast("Please select a host from the list first.", "error")
-            return
-        
-        self.status_label.setText(f"Connecting to {host.name} ...")
-        QApplication.processEvents() 
-
-        try:
-            self.remote_panel.connect_host(host)
-            self.stack.setCurrentWidget(self.remote_panel)
-            self.status_label.setText(f"✅ Connected to: {host.name}")
-        except Exception as e:
-            self.status_label.setText(f"❌ Failed to connect: {host.name}")
-            self.show_toast(str(e), "error")
-
-    def disconnect_selected(self):
-        if self.stack.currentWidget() == self.remote_panel:
-            self.remote_panel.disconnect_host()
-            self.stack.setCurrentWidget(self.empty_page)
-            self.status_label.setText("Disconnected.")
-            self.show_toast("Connection closed.", "info")
+            self.load_failed = True
+            QTimer.singleShot(0, lambda message=str(e): QMessageBox.critical(self, 'Could not load hosts', message + '\nThe original file was not changed.'))
+        split = QSplitter(); self.setCentralWidget(split)
+        side = QWidget(); side.setObjectName('sidebar'); side.setMinimumWidth(240)
+        side_layout = QVBoxLayout(side); side_layout.setContentsMargins(16, 18, 12, 16); side_layout.setSpacing(10)
+        hosts_heading = QLabel('YOUR HOSTS'); hosts_heading.setObjectName('sectionTitle'); side_layout.addWidget(hosts_heading)
+        self.host_search = QLineEdit(); self.host_search.setPlaceholderText('Search hosts…  Ctrl+K')
+        self.host_search.textChanged.connect(self.filter_hosts); side_layout.addWidget(self.host_search)
+        self.list = QListWidget(); side_layout.addWidget(self.list); self.list.itemDoubleClicked.connect(self.connect_host)
+        self.list.currentRowChanged.connect(self.update_connect_action)
+        row = QHBoxLayout(); side_layout.addLayout(row)
+        for label, fn in [('+', self.add), ('Edit', self.edit), ('Delete', self.remove)]:
+            b = QPushButton(label); b.clicked.connect(fn); row.addWidget(b)
+        self.host_count = QLabel(); self.host_count.setObjectName('muted'); side_layout.addWidget(self.host_count)
+        split.addWidget(side)
+        self.tabs = QTabWidget(); self.tabs.setTabsClosable(True); self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.workspace = QStackedWidget()
+        self.welcome = WelcomePage(self.add, self.connect_host)
+        self.workspace.addWidget(self.welcome); self.workspace.addWidget(self.tabs)
+        split.addWidget(self.workspace); split.setSizes([275, 1025])
+        split.setCollapsible(0, False); split.setCollapsible(1, False)
+        self.main_splitter = split
+        toolbar = QToolBar('Connection'); toolbar.setMovable(False); self.addToolBar(toolbar)
+        brand = QLabel('◈  ARGUS SSH'); brand.setObjectName('brand'); toolbar.addWidget(brand)
+        self.connect_action = toolbar.addAction('Connect', self.connect_host); self.connect_action.setEnabled(False)
+        toolbar.addAction('Settings', self.open_settings)
+        self.search_shortcut = QShortcut(QKeySequence('Ctrl+K'), self)
+        self.search_shortcut.activated.connect(self.host_search.setFocus)
+        self.new_shortcut = QShortcut(QKeySequence('Ctrl+N'), self); self.new_shortcut.activated.connect(self.add)
+        self.statusBar().showMessage('Ready  ·  Select a host to begin  |  Ctrl+K Search  |  Ctrl+N New host')
+        geometry = self.settings.value('window_geometry')
+        if geometry: self.restoreGeometry(geometry)
+        self.reload()
+    def update_connect_action(self, row):
+        if hasattr(self, 'connect_action'):
+            self.connect_action.setEnabled(0 <= row < len(self.hosts) and not self.list.isRowHidden(row))
 
     def open_settings(self):
-        dlg = SettingsDialog(self, self.settings)
-        if dlg.exec_() == QDialog.Accepted:
-            self.settings = dlg.get_settings()
-            SettingsStore.save(self.settings)
-            self.apply_theme(self.settings)
-            self.remote_panel.set_settings(self.settings)
-            QTimer.singleShot(0, lambda: self.show_toast("Settings saved successfully.", "success"))
+        d = SettingsDialog(self)
+        if d.exec():
+            self.settings.setValue('theme', d.theme.currentText()); self.settings.setValue('font_size', d.font.value())
+            apply_appearance(QApplication.instance(), d.theme.currentText())
+            for s in self.sessions:
+                font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont); font.setPointSize(d.font.value())
+                s.terminal.setFont(font)
 
-    def show_about(self):
-        QMessageBox.information(
-            self,
-            "About",
-            f"{APP_NAME} v{APP_VERSION}\n\n"
-            "Thank you for choosing my program. I hope you can manage your services well with this program and have a good time. If you have any problems, you can tell me using the communication channels provided in the program.",
-        )
-
-    def show_donate(self):
-        dlg = DonateDialog(self)
-        dlg.exec_()
-
-    def closeEvent(self, event):
+    def forget_credential(self):
+        i = self.list.currentRow()
+        if i < 0: QMessageBox.information(self, 'Credentials', 'Select a host first.'); return
         try:
-            self.remote_panel.disconnect_host()
-        except Exception:
-            pass
-        HostStore.save(self.hosts)
-        SettingsStore.save(self.settings)
+            credential_delete(self.hosts[i]); QMessageBox.information(self, 'Credentials', 'Saved credential removed, if present.')
+        except Exception as e: QMessageBox.warning(self, 'Credential store unavailable', str(e))
+
+    def filter_hosts(self, text):
+        for row, host in enumerate(self.hosts):
+            match = text.casefold() in f'{host.name} {host.username} {host.host}'.casefold()
+            self.list.setRowHidden(row, not match)
+        self.update_connect_action(self.list.currentRow())
+
+    def reload(self):
+        selected = self.list.currentRow()
+        self.list.clear()
+        for h in self.hosts:
+            self.list.addItem(f'{h.name}\n{h.username}@{h.host}:{h.port}')
+        self.host_count.setText(f'{len(self.hosts)} saved host(s)  ·  Stored on this device')
+        self.list.setCurrentRow(min(selected, len(self.hosts) - 1))
+        self.filter_hosts(self.host_search.text())
+    def persist(self):
+        if self.load_failed:
+            QMessageBox.warning(self, 'Save disabled', 'Fix the host file and restart before editing.'); return False
+        try: save_hosts(self.hosts); self.reload(); return True
+        except Exception as e: QMessageBox.critical(self, 'Save failed', str(e)); return False
+    def add(self):
+        if self.load_failed: return
+        d = HostDialog(self)
+        if d.exec():
+            self.hosts.append(d.host())
+            if not self.persist(): self.hosts.pop()
+    def edit(self):
+        i = self.list.currentRow()
+        if i < 0 or self.list.isRowHidden(i) or self.load_failed: return
+        d = HostDialog(self, self.hosts[i])
+        if d.exec():
+            old = self.hosts[i]; self.hosts[i] = d.host()
+            if not self.persist(): self.hosts[i] = old
+    def remove(self):
+        i = self.list.currentRow()
+        if i < 0 or self.list.isRowHidden(i) or self.load_failed: return
+        if QMessageBox.question(self, 'Remove host', 'Remove this saved host?', defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            old = self.hosts.pop(i)
+            if not self.persist(): self.hosts.insert(i, old)
+    def connect_host(self):
+        i = self.list.currentRow()
+        if i < 0 or self.list.isRowHidden(i): return
+        host = self.hosts[i]
+        secret = None
+        try: secret = credential_get(host)
+        except Exception: pass  # A missing/unavailable keyring is explained if saving is requested.
+        if secret is None:
+            self.prompt_login(host); return
+        self.start_session(host, secret, None)
+
+    def prompt_login(self, host, retry=False):
+        d = LoginDialog(self, host, retry)
+        if d.exec(): self.start_session(host, d.secret.text(), d.remember.isChecked())
+
+    def start_session(self, host, secret, remember):
+        s = Session(host, secret, self); self.sessions.append(s)
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont); font.setPointSize(safe_font_size(self.settings))
+        s.terminal.setFont(font)
+        self.workspace.setCurrentWidget(self.tabs)
+        self.tabs.setCurrentIndex(self.tabs.addTab(s, host.name))
+        pending = [secret if remember else '']
+        def connected():
+            value = pending.pop() if pending else ''
+            if remember is False:
+                try: credential_delete(host)
+                except Exception as e: QMessageBox.warning(self, 'Credential store unavailable', 'Could not remove the previous saved credential.\n\n' + str(e))
+            if value:
+                try: credential_set(host, value)
+                except Exception as e: QMessageBox.warning(self, 'Could not save credential', 'Connected, but the system credential store is unavailable. The password was not saved.\n\n' + str(e))
+        def failed():
+            pending.clear()
+            if s.closing: return
+            # Leave the previous stored secret until a new one is successfully verified.
+            QTimer.singleShot(0, lambda: self.retry_auth(s, host))
+        s.worker.connected.connect(connected); s.worker.auth_failed.connect(failed)
+        s.worker.finished.connect(lambda: self.cleanup(s))
+
+    def retry_auth(self, session, host):
+        if session.closing: return
+        index = self.tabs.indexOf(session)
+        if index >= 0: self.close_tab(index)
+        self.prompt_login(host, retry=True)
+    def cleanup(self, session):
+        if session.closing and session in self.sessions:
+            self.sessions.remove(session); session.deleteLater()
+    def close_tab(self, index):
+        if index < 0: return
+        s = self.tabs.widget(index); self.tabs.removeTab(index); s.shutdown()
+        if self.tabs.count() == 0: self.workspace.setCurrentWidget(self.welcome)
+        if not s.worker.isRunning(): self.cleanup(s)
+    def closeEvent(self, event):
+        for s in self.sessions: s.shutdown()
+        if any(s.worker.isRunning() for s in self.sessions):
+            event.ignore(); self.setEnabled(False); self.statusBar().showMessage('Closing connections…')
+            QTimer.singleShot(200, self.close); return
+        self.settings.setValue('window_geometry', self.saveGeometry())
         event.accept()
 
 
 def main():
-    app = QApplication(sys.argv)
-    app.setApplicationName(APP_NAME)
-    app.setOrganizationName(APP_ORG)
-    window = MainWindow()
-    window.show()
-    sys.exit(app.exec_())
+    app = QApplication(sys.argv); app.setStyle('Fusion')
+    settings = QSettings('ArgusSSH', 'ArgusSSH')
+    apply_appearance(app, settings.value('theme', 'Midnight'))
+    window = MainWindow(); window.show(); return app.exec()
 
-
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__': sys.exit(main())
