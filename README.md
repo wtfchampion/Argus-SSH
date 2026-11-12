@@ -1,136 +1,178 @@
-Argus SSH — راهنمای کاربری و ادامهٔ توسعه
-Argus SSH یک برنامهٔ دسکتاپ مبتنی بر Python و PyQt6 برای اتصال SSH، کار با ترمینال، انتقال فایل با SFTP و مدیریت پایهٔ سرورهای Linux است. هدف این سند آن است که توسعه‌دهندهٔ بعدی بتواند برنامه را اجرا کند، جریان کد و داده را بشناسد و بدون شکستن رفتارهای امنیتی آن را گسترش دهد.
+# Argus SSH — User Guide and Developer Handoff
 
-سازنده: wtfchampion
+Argus SSH is a Python and PyQt6 desktop application for SSH connections, terminal use, SFTP file transfers, and basic Linux server management. This document is intended to help the next developer run the application, understand its code and data flows, and extend it without breaking its security behavior.
+
+Author: wtfchampion
 GitHub: https://github.com/wtfchampion
-کانال Telegram: https://t.me/Champ_Studio
-این راهنما وضعیت سورس فعلی را توصیف می‌کند، نه قابلیت‌های وعده‌داده‌شده. برنامه هنوز جایگزین کامل MobaXterm نیست. اجرای کامل رابط، اتصال واقعی SSH/SFTP و keyring در محیط بازبینی تأیید نشده‌اند؛ پیش از استفادهٔ عملیاتی روی حساب و سرور آزمایشی بررسی شود.
+Telegram channel: https://t.me/Champ_Studio
 
-فهرست
-وضعیت فعلی و تحویل به توسعه‌دهنده
-ساختار پروژه و پیش‌نیازها
-نصب و اجرا
-راهنمای استفاده
-داده‌ها و امنیت
-معماری و نقشهٔ سورس
-قرارداد صف و سیگنال‌ها
-پروتکل helper راه‌دور
-راهنمای گسترش کد
-آزمون و معیار پذیرش
-عیب‌یابی
-محدودیت‌ها و اولویت‌های بعدی
+This guide describes the current source, not promised features. The application is not yet a full replacement for MobaXterm. The complete interface, real SSH/SFTP connections, and keyring behavior have not been verified in the review environment; test them with a test account and server before operational use.
+
+## Contents
+
+- [Current Status and Developer Handoff](#handoff)
+- [Project Structure and Prerequisites](#files)
+- [Installation and Running](#setup)
+- [User Guide](#usage)
+- [Data and Security](#security)
+- [Architecture and Source Map](#architecture)
+- [Queue and Signal Contracts](#queue)
+- [Remote Helper Protocol](#helper)
+- [Extending the Code](#development)
+- [Testing and Acceptance Criteria](#testing)
+- [Troubleshooting](#troubleshooting)
+- [Limitations and Next Priorities](#roadmap)
+
 <a id="handoff"></a>
 
-۱. وضعیت فعلی و تحویل به توسعه‌دهنده
-قابلیت‌های موجود
-افزودن، ویرایش، حذف و جست‌وجوی میزبان‌ها؛ اتصال‌های مستقل در زبانه‌ها.
-صفحهٔ خوشامدگویی و بازگشت به آن پس از بستن آخرین زبانه.
-تم‌های Midnight، Ocean و Light، اندازهٔ قلم ترمینال و نگهداری هندسهٔ پنجره.
-بازخورد hover، موج کلیک و نشانگر دست برای دکمه‌ها.
-ترمینال پایهٔ SSH با pyte، ارسال کلیدهای کنترلی و کپی/جای‌گذاری.
-SFTP: ناوبری مسیر، فیلتر فایل، ساخت پوشه، آپلود، دانلود و حذف.
-نمایش پیشرفت انتقال و اندازهٔ خوانای فایل‌ها.
-کارت فشردهٔ CPU، RAM و دیسک /، فهرست پردازه‌های Python و Run/Stop فایل‌های .py.
-تأیید کلید میزبان، ذخیرهٔ اعتبار در keyring و تأیید عملیات حساس.
-تغییرات اخیر که باید حفظ شوند
-Snippets حذف شده است؛ دکمه و کلاس مربوط در نسخهٔ فعلی وجود ندارند. اگر متن قدیمی About به دستورهای پرکاربرد اشاره می‌کند، آن را نشانهٔ وجود این قابلیت ندانید.
-ترمینال و PTY ثابت روی ۱۰۰ ستون و ۳۰ سطر هستند. مسیر تغییر اندازهٔ خودکار، resize_pty، sync_size و resize_timer حذف شده است تا عامل احتمالی رفرش‌های پیاپی کنار گذاشته شود. تغییر اندازهٔ پنجره یا قلم نباید اندازهٔ PTY را تغییر دهد.
-فایل تست اضافه‌شده حذف شده است؛ پوشهٔ tests و فایل tests/test_regressions.py جزو تحویل فعلی نیستند. دستور اجرای آن‌ها را به عنوان آزمون موجود استفاده نکنید.
-تغییرات باید تدریجی باشند؛ رفع رفرش ترمینال هنوز نیازمند تأیید کاربر روی سیستم مقصد است. حذف resize به معنی اثبات رفع همهٔ علل بازنویسی یا لرزش ترمینال نیست.
-اولین کار توسعه‌دهندهٔ بعدی
-برنامه را روی سیستم مقصد اجرا کنید؛ اتصال واقعی، تایپ در shell، تغییر اندازهٔ پنجره، انتقال SFTP و بستن نشست را بررسی کنید. سپس محدودیت worker مشترک و بازنویسی کامل متن ترمینال را بررسی کنید. تأیید کلید میزبان، keyring و تأیید عملیات مخرب را برای رفع خطا حذف نکنید.
+## 1. Current Status and Developer Handoff
+
+### Existing features
+
+- Add, edit, delete, and search hosts; independent connections in tabs.
+- Welcome page and return to it after closing the last tab.
+- Midnight, Ocean, and Light themes; terminal font size and persisted window geometry.
+- Hover feedback, click ripples, and hand cursors on buttons.
+- Basic SSH terminal with pyte, control-key input, copy, and paste.
+- SFTP: path navigation, file filtering, folder creation, upload, download, and deletion.
+- Transfer progress and human-readable file sizes.
+- Compact CPU, RAM, and `/` disk card; Python process list and Run/Stop for `.py` files.
+- Host-key verification, credential storage in keyring, and confirmation for sensitive operations.
+
+### Recent changes to preserve
+
+- Snippets have been removed; the related button and class do not exist in the current version. If old About text refers to commonly used commands, do not treat it as evidence that this feature exists.
+- The terminal and PTY are fixed at 100 columns and 30 rows. The automatic resizing path (`resize_pty`, `sync_size`, and `resize_timer`) was removed to eliminate a possible cause of repeated refreshes. Resizing the window or changing the font must not change the PTY dimensions.
+- The added test file has been removed; the `tests` folder and `tests/test_regressions.py` are not part of the current delivery. Do not treat instructions for running them as available tests.
+- Changes should be incremental. The terminal refresh fix still needs confirmation by the user on the target system. Removing resize does not prove that all causes of terminal redraw or flicker have been fixed.
+
+### First task for the next developer
+
+Run the application on the target system and verify a real connection, shell input, window resizing, SFTP transfers, and closing a session. Then investigate the shared-worker limitation and full terminal text replacement. Do not remove host-key verification, keyring, or destructive-operation confirmations to work around errors.
 
 <a id="files"></a>
 
-۲. ساختار پروژه و پیش‌نیازها
-MAIN13.PY           نقطهٔ ورود، مدل میزبان، رابط اصلی، SSH/SFTP و مدیریت نشست
-workspace_ui.py     اجزای نمایشی مشترک، صفحهٔ شروع، کارت منابع و تم‌ها
-remote_helper.py    ابزارهای محدود سمت سرور Linux
-requirements.txt   بازهٔ نسخهٔ وابستگی‌های کلاینت
-Readme.md          راهنمای کاربری و توسعه
-workspace_ui.py و remote_helper.py باید کنار MAIN13.PY روی کلاینت باشند. helper هنگام درخواست از روی دیسک کلاینت خوانده و روی SSH ارسال می‌شود؛ نصب دائمی این فایل روی سرور لازم نیست. فایل‌های ورودی قدیمی و بسته‌های ZIP قدیمی مرجع رفتار نسخهٔ فعلی نیستند.
+## 2. Project Structure and Prerequisites
 
-کلاینت
-Python 3.10 یا جدیدتر و محیط دسکتاپ سازگار با Qt لازم است. وابستگی‌های فعلی:
+```text
+MAIN13.PY           Entry point, host model, main UI, SSH/SFTP, and session management
+workspace_ui.py     Shared visual components, welcome page, resource card, and themes
+remote_helper.py    Restricted tools for Linux servers
+requirements.txt    Client dependency version ranges
+Readme.md           User and developer guide
+```
 
-بسته	بازهٔ نسخه	کاربرد
-PyQt6	>=6.5,<7	رابط، سیگنال‌ها، تایمرها و تنظیمات
-paramiko	>=3.4,<5	SSH، کانال shell و SFTP
-pyte	>=0.8.2,<1	پردازش خروجی ترمینال
-keyring	>=24,<27	مخزن اعتبار سیستم
-requirements.txt یک lockfile نیست و هش نسخه‌های دقیق را مشخص نمی‌کند. Windows، Linux و macOS محیط‌های معمول Python/Qt هستند، اما پشتیبانی کامل همهٔ آن‌ها در این نسخه آزمایش نشده است. در Linux کتابخانه‌های سیستمی Qt و افزونهٔ گرافیکی مناسب نیز لازم‌اند.
+`workspace_ui.py` and `remote_helper.py` must be beside `MAIN13.PY` on the client. The helper is read from the client disk and sent over SSH when requested; it does not need to be permanently installed on the server. Old input files and ZIP packages are not authoritative for the current version's behavior.
 
-سرور
-برای ترمینال: سرویس SSH و امکان بازکردن shell/PTY.
-برای فایل‌ها: subsystem فعال SFTP و مجوزهای حساب.
-برای منابع، پردازه‌ها و Run/Stop: Linux، دسترسی به /proc و python3 در PATH نشست غیرتعاملی.
-ممکن است SSH/SFTP روی سروری کار کند ولی ابزارهای Linux کار نکنند. helper با مجوز همان حساب SSH اجرا می‌شود و افزایش دسترسی خودکار ندارد.
+### Client
+
+Python 3.10 or later and a Qt-compatible desktop environment are required. Current dependencies:
+
+| Package | Version range | Purpose |
+|---|---|---|
+| PyQt6 | `>=6.5,<7` | UI, signals, timers, and settings |
+| paramiko | `>=3.4,<5` | SSH, shell channel, and SFTP |
+| pyte | `>=0.8.2,<1` | Terminal output processing |
+| keyring | `>=24,<27` | System credential store |
+
+`requirements.txt` is not a lockfile and does not specify exact-version hashes. Windows, Linux, and macOS are common Python/Qt environments, but full support for all of them has not been tested in this version. Linux also requires Qt system libraries and a suitable graphics plugin.
+
+### Server
+
+- Terminal: an SSH service and permission to open a shell/PTY.
+- Files: an enabled SFTP subsystem and appropriate account permissions.
+- Resources, processes, and Run/Stop: Linux, access to `/proc`, and `python3` on the non-interactive session's `PATH`.
+
+SSH/SFTP may work on a server even when the Linux tools do not. The helper runs with the same permissions as the SSH account and does not elevate privileges automatically.
 
 <a id="setup"></a>
 
-۳. نصب و اجرا
-دستورها را در پوشهٔ پروژه اجرا کنید:
+## 3. Installation and Running
 
+Run the commands from the project directory:
+
+```powershell
 python -m venv .venv
+```
+
 Windows PowerShell:
 
+```powershell
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 python MAIN13.PY
-در Windows CMD برای فعال‌سازی از .venv\Scripts\activate.bat استفاده کنید.
+```
+
+In Windows CMD, use `.venv\Scripts\activate.bat` to activate the environment.
 
 Linux/macOS:
 
+```bash
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 python MAIN13.PY
-اگر فرمان سیستم شما python3 است، ساخت محیط را با همان انجام دهید. نصب و اجرا باید با مفسر یک محیط انجام شوند. برای خروج deactivate را اجرا کنید. نام فایل MAIN13.PY روی فایل‌سیستم‌های حساس به حروف باید دقیقاً رعایت شود.
+```
 
-در صورت خطای هش pip، منبع بسته، تنظیمات، کش و خروجی خطا را بررسی کنید؛ کنترل‌های امنیتی را بدون بررسی غیرفعال نکنید.
+If your system's command is `python3`, use it to create the environment as well. Install and run with the interpreter from the same environment. Run `deactivate` to exit. On case-sensitive filesystems, the filename `MAIN13.PY` must match exactly.
+
+If pip reports a hash error, check the package source, configuration, cache, and error output; do not disable security controls without investigation.
 
 <a id="usage"></a>
 
-۴. راهنمای استفاده
-میزبان و اتصال
-با +، دکمهٔ Add a host یا Ctrl+N میزبان بسازید: نام، آدرس، پورت ۱ تا ۶۵۵۳۵ و نام کاربری الزامی‌اند؛ مسیر کلید خصوصی اختیاری است.
-میزبان را انتخاب و Connect را بزنید؛ دوبارکلیک نیز اتصال را آغاز می‌کند. Ctrl+K فوکوس جست‌وجو را می‌گیرد. جست‌وجو نام، آدرس و نام کاربری را فیلتر می‌کند؛ میزبان انتخاب‌شدهٔ پنهان قابل اتصال، ویرایش یا حذف نیست.
-در اولین اتصال، اثرانگشت کلید سرور را از کانالی مستقل با مدیر سرور تطبیق دهید. کلید ناشناخته را فقط پس از اطمینان بپذیرید؛ تغییر غیرمنتظرهٔ کلید باید بررسی شود.
-رمز یا عبارت عبور کلید را وارد کنید. Remember پس از اتصال موفق تلاش به ذخیره در keyring می‌کند؛ ورودی خالی ذخیره نمی‌شود. برای agent یا کلیدهای پیش‌فرض، بدون مسیر کلید و با ورودی خالی ادامه دهید.
-هر اتصال در زبانهٔ مستقل باز می‌شود. ضربدر زبانه درخواست توقف worker را می‌دهد؛ پایان عملیات شبکه ممکن است زمان ببرد.
-ترمینال
-روی ترمینال کلیک کنید تا ورودی بگیرد. Ctrl+Shift+C کپی و Ctrl+Shift+V جای‌گذاری است. Ctrl+C با متن انتخاب‌شده کپی می‌کند و بدون انتخاب به سرور ارسال می‌شود. جای‌گذاری متن چندخطی یا حاوی کاراکتر کنترلی تأیید می‌خواهد، چون ممکن است فوراً فرمان اجرا کند.
+## 4. User Guide
 
-صفحهٔ ترمینال همیشه ۱۰۰×۳۰ است؛ تغییر اندازهٔ پنجره فقط فضای نمایش را عوض می‌کند. رنگ ANSI و scrollback واقعی پیاده‌سازی نشده‌اند و همهٔ برنامه‌های تمام‌صفحه یا ترکیب‌های Unicode تضمین نمی‌شوند.
+### Hosts and connections
 
-فایل‌های راه‌دور
-مسیر را وارد و Enter بزنید. مسیر نسبی نسبت به پوشهٔ آغازین SFTP سرور تفسیر می‌شود؛ گسترش ~ تضمین نمی‌شود.
-دوبارکلیک پوشه را باز می‌کند؛ Up، Refresh و New folder برای ناوبری و ساخت پوشه‌اند.
-فیلتر فایل فقط فهرست پوشهٔ جاری را فیلتر می‌کند؛ جست‌وجوی سراسری سرور نیست.
-Upload و Download فایل تکی منتقل می‌کنند. آپلود روی نام موجود تأیید می‌خواهد. Delete فقط پوشهٔ خالی را حذف می‌کند؛ حذف بازگشتی وجود ندارد.
-نوار پیشرفت به معنی انتقال موازی یا امکان ادامهٔ انتقال قطع‌شده نیست. فایل ناقص پس از شکست یا لغو ممکن است باقی بماند.
-منابع و Python
-کارت منابع بعد از اتصال و سپس تقریباً هر ۵ ثانیه درخواست آمار می‌دهد. وضعیت فایل‌های .py تقریباً هر ۸ ثانیه بررسی می‌شود. شبکهٔ کند و انتقال طولانی می‌توانند نتیجه را عقب بیندازند.
+- Use `+`, **Add a host**, or `Ctrl+N` to create a host. Name, address, port (1–65535), and username are required; a private-key path is optional.
+- Select a host and click **Connect**; double-clicking also starts a connection. `Ctrl+K` focuses search. Search filters by name, address, and username; a hidden selected host cannot be connected to, edited, or deleted.
+- On the first connection, independently verify the server key fingerprint with the server administrator. Accept an unknown key only after verification; investigate any unexpected key change.
+- Enter a password or key passphrase. **Remember** attempts to save it to keyring after a successful connection; empty input is not saved. For an agent or default keys, continue with an empty input and no key path.
+- Each connection opens in its own tab. Closing the tab requests that the worker stop; network operations may take time to finish.
 
-Run: پس از تأیید، python3 -u را غیرتعاملی در پس‌زمینه اجرا و خروجی را به <filename>.log اضافه می‌کند. این یک سرویس‌منیجر نیست و دوام پردازه تضمین نمی‌شود.
-Stop: برای نمونه‌های قابل‌مشاهدهٔ همان فایل، پس از تأیید SIGTERM می‌فرستد؛ ارسال سیگنال تضمین خاتمه نیست.
-Processes: فهرست پردازه‌های Python با Refresh دستی؛ Pause، Resume، Stop و Force kill با تأیید. برای پردازهٔ دیگر کاربران ممکن است مجوز نداشته باشید.
-در Settings، تم و اندازهٔ قلم ۸ تا ۲۰، حذف اعتبار میزبان انتخاب‌شده و About در دسترس‌اند. هندسهٔ پنجره هنگام خروج ذخیره می‌شود.
+### Terminal
+
+Click the terminal to focus it for input. `Ctrl+Shift+C` copies and `Ctrl+Shift+V` pastes. `Ctrl+C` copies selected text, or sends Ctrl+C to the server if no text is selected. Pasting multiline text or text containing control characters requires confirmation because it may execute a command immediately.
+
+The terminal page is always 100×30; resizing the window only changes the display area. ANSI colors and real scrollback are not implemented, and compatibility with all full-screen applications or Unicode combinations is not guaranteed.
+
+### Remote files
+
+- Enter a path and press Enter. Relative paths are interpreted relative to the server's initial SFTP directory; expansion of `~` is not guaranteed.
+- Double-click a folder to open it. **Up**, **Refresh**, and **New folder** are available for navigation and folder creation.
+- The file filter only filters the current directory listing; it is not a server-wide search.
+- **Upload** and **Download** transfer one file at a time. Uploading over an existing name requires confirmation. **Delete** removes only empty directories; recursive deletion is not available.
+- A progress bar does not mean that transfers are parallel or that interrupted transfers can resume. An incomplete file may remain after a failure or cancellation.
+
+### Resources and Python
+
+The resource card requests statistics after connection and then approximately every 5 seconds. `.py` file status is checked approximately every 8 seconds. Slow networks and long transfers can delay results.
+
+- **Run:** After confirmation, runs `python3 -u` non-interactively in the background and appends output to `<filename>.log`. This is not a service manager, and process persistence is not guaranteed.
+- **Stop:** After confirmation, sends SIGTERM to visible instances of the same file; sending the signal does not guarantee termination.
+- **Processes:** Displays Python processes with manual refresh. Pause, Resume, Stop, and Force kill require confirmation. You may not have permission to control other users' processes.
+
+In **Settings**, you can choose a theme and font size from 8 to 20, delete credentials for the selected host, and open **About**. Window geometry is saved on exit.
 
 <a id="security"></a>
 
-۵. داده‌ها و امنیت
-محل داده‌ها و تنظیمات
-DATA در کد برابر Path.home() / 'Documents' / 'ssh_manager' است. این الزاماً همان Documents تغییرمسیر‌یافته یا بومی‌سازی‌شدهٔ سیستم‌عامل نیست.
+## 5. Data and Security
 
-داده	محل / قرارداد
-مشخصات میزبان‌ها	~/Documents/ssh_manager/hosts.json؛ آرایهٔ JSON بدون رمز
-کلیدهای سرور تأییدشده	~/Documents/ssh_manager/known_hosts؛ کلیدهای سیستم نیز بررسی می‌شوند
-تم، قلم، هندسه	QSettings('ArgusSSH', 'ArgusSSH')؛ کلیدهای theme، font_size و window_geometry
-رمز / عبارت عبور کلید	backend فعال keyring با سرویس Argus SSH
-فایل snippets.json احتمالی از نسخه‌های قبلی در نسخهٔ فعلی مصرف نمی‌شود. اگر حاوی اطلاعات حساس است، آن را جداگانه بررسی کنید.
+### Data and settings locations
 
-نمونهٔ ساختار میزبان؛ این مثال حاوی اعتبارنامه نیست:
+In the code, `DATA` is `Path.home() / 'Documents' / 'ssh_manager'`. This is not necessarily the operating system's redirected or localized Documents folder.
 
+| Data | Location / contract |
+|---|---|
+| Host definitions | `~/Documents/ssh_manager/hosts.json`; unencrypted JSON array |
+| Accepted server keys | `~/Documents/ssh_manager/known_hosts`; system keys are checked too |
+| Theme, font, geometry | `QSettings('ArgusSSH', 'ArgusSSH')`; keys `theme`, `font_size`, and `window_geometry` |
+| Password / key passphrase | Active keyring backend, service `Argus SSH` |
+
+A possible `snippets.json` from an earlier version is not used by the current version. Inspect it separately if it may contain sensitive information.
+
+Example host structure; this example contains no credentials:
+
+```json
 [
   {
     "name": "Development",
@@ -141,230 +183,299 @@ DATA در کد برابر Path.home() / 'Documents' / 'ssh_manager' است. ای
     "key_path": ""
   }
 ]
-save_hosts() در hosts.json.tmp می‌نویسد، برای مجوز 0600 تلاش می‌کند و با os.replace جایگزین می‌کند. این روش جایگزین بررسی مجوزها یا تضمین دوام در قطع برق نیست. اگر بارگذاری hosts شکست بخورد، تغییرات فهرست برای جلوگیری از بازنویسی فایل خراب غیرفعال می‌شوند. اعتبارسنجی همهٔ داده‌های JSON در حد اعتبارسنجی فرم نیست؛ دادهٔ دستی یا مهاجرت‌یافته را بررسی کنید.
+```
 
-قرارداد اعتبارنامه
-credential_id(host) هش SHA-256 رشتهٔ JSON حاصل از این آرایه است:
+`save_hosts()` writes to `hosts.json.tmp`, attempts to set permissions to 0600, and replaces the file with `os.replace`. This does not replace permission checks or guarantee durability during a power failure. If loading hosts fails, list modifications are disabled to prevent overwriting a corrupt file. Not all JSON data is validated as thoroughly as form input; inspect manually edited or migrated data.
 
+### Credential contract
+
+`credential_id(host)` is the SHA-256 hash of the JSON string for this array:
+
+```python
 [host.host.lower(), host.port, host.username, host.use_key, host.key_path]
-نام نمایشی در شناسه نیست. تغییر این الگوریتم، حتی قالب سریال‌سازی، می‌تواند دسترسی به اعتبارهای قبلی را بشکند. هش، رمزگذاری مشخصات یا حفاظت از خود رمز نیست؛ امنیت واقعی به backend keyring و حساب سیستم وابسته است.
+```
 
-backend متن ساده یا ناامن را به عنوان راه‌حل نصب نکنید. در Windows معمولاً Credential Manager و در Linux معمولاً Secret Service فعال لازم است.
-ذخیره فقط پس از اتصال موفق و برای مقدار غیرخالی انجام می‌شود. انتخاب‌نکردن Remember در ورود دستی پس از اتصال موفق تلاش به حذف اعتبار قبلی می‌کند.
-خطای خواندن keyring هنگام آغاز اتصال فعلاً بی‌صدا به ورود دستی منتهی می‌شود؛ خطای ذخیره/حذف هشدار دارد.
-در شکست احراز هویت، برنامه دوباره ورود می‌خواهد؛ خطای عبارت عبور کلید در همهٔ نسخه‌های Paramiko الزاماً AuthenticationException نیست و ورود مجدد خودکار برای همهٔ موارد تضمین نمی‌شود.
-پیش از تغییر آدرس، پورت، نام کاربری یا مسیر/حالت کلید و پیش از حذف میزبان، اعتبار قبلی را از Settings > Security حذف کنید. حذف/ویرایش میزبان پاک‌سازی خودکار شناسهٔ قدیمی را تضمین نمی‌کند.
-با رمز غیرخالی، agent و جست‌وجوی خودکار کلید غیرفعال‌اند تا موفقیت با روش دیگری باعث ذخیرهٔ رمز نامعتبر نشود. با کلید صریح نیز فقط همان مسیر استفاده می‌شود. حالت خالی و بدون مسیر، agent و کلیدهای پیش‌فرض را مجاز می‌کند.
-کلید میزبان و اطلاعات قدیمی
-AskPolicy اثرانگشت SHA-256 کلید ناشناخته را به کاربر نشان می‌دهد؛ فقط پس از تأیید ذخیره می‌کند. BadHostKeyException اتصال را رد می‌کند. برای چرخش قانونی کلید، ابتدا مستقل تأیید کنید و سپس مدخل مربوط را در known_hosts برنامه یا سیستم اصلاح کنید. AutoAddPolicy یا نادیده‌گرفتن تغییر کلید راه‌حل مجاز خطا نیست.
+The display name is not part of the identifier. Changing this algorithm, including the serialization format, can break access to existing credentials. A hash is not encryption of the host details or protection for the password itself; actual security depends on the keyring backend and system account.
 
-load_hosts() فیلدهای ناشناخته، از جمله رمزهای قدیمی، را وارد مدل نمی‌کند؛ اما این به معنی حذف رمز از فایل و پشتیبان قدیمی نیست. پس از پشتیبان امن، پاک‌سازی کنید و در صورت احتمال افشا، رمزها را تغییر دهید. رمز، کلید خصوصی، عبارت عبور یا محتوای حساس ترمینال را در گزارش خطا و لاگ ثبت نکنید.
+- Do not install a plaintext or insecure backend as a workaround. Windows typically requires Credential Manager, and Linux typically requires an active Secret Service.
+- Credentials are saved only after a successful connection and only when the value is non-empty. If **Remember** is unchecked during manual login, the application attempts to delete the previous credential after a successful connection.
+- A keyring read error at connection startup currently falls back silently to manual login; save/delete errors show a warning.
+- On authentication failure, the application requests login again. A key-passphrase error is not necessarily an `AuthenticationException` in all Paramiko versions, and automatic retry is not guaranteed for every case.
+- Before changing the address, port, username, key path/mode, or deleting a host, delete the previous credential from **Settings > Security**. Deleting/editing a host does not guarantee automatic cleanup of its old identifier.
+- With a non-empty password, agent and automatic key discovery are disabled so that success using another method cannot cause an invalid password to be saved. With an explicit key, only that path is used. Empty input and no path allow the agent and default keys.
+
+### Host keys and old data
+
+`AskPolicy` displays the SHA-256 fingerprint of an unknown key to the user and saves it only after confirmation. `BadHostKeyException` rejects the connection. For a legitimate key rotation, verify it independently first, then update the relevant entry in the application's or system's `known_hosts`. `AutoAddPolicy` or ignoring a key change is not an acceptable workaround.
+
+`load_hosts()` does not import unknown fields, including old passwords, into the model; this does not mean that passwords are removed from the file or old backups. After making a secure backup, clean them up and change passwords if exposure is possible. Do not log passwords, private keys, passphrases, or sensitive terminal content in error reports or logs.
 
 <a id="architecture"></a>
 
-۶. معماری و نقشهٔ سورس
-مسیر پیشنهادی مطالعه
-main() ← MainWindow ← connect_host()/start_session() ← Session ← SessionWorker.run()؛ سپس Terminal، remote_tool() و remote_helper.run() را بخوانید. برای ظاهر، به workspace_ui.py بروید. نام نمادها از شمارهٔ خط پایدارتر است.
+## 6. Architecture and Source Map
 
-نقشهٔ MAIN13.PY
-نماد	مسئولیت / نکتهٔ توسعه
-DATA, HOSTS, KNOWN	قرارداد مسیر داده‌ها
-describe_error()	تبدیل خطای Paramiko/شبکه به پیام کاربر؛ متن خطا علت قطعی را همیشه مشخص نمی‌کند
-Host	dataclass مشخصات اتصال؛ بدون رمز
-load_hosts(), save_hosts()	خواندن فیلدهای مجاز و نوشتن با فایل موقت
-HostDialog	فرم و اعتبارسنجی نام، آدرس، کاربر و پورت
-AskPolicy	پل تأیید کلید بین نخ شبکه و رابط با threading.Event
-SessionWorker(QThread)	مالک client، shell، SFTP و حلقهٔ صف؛ محل عملیات مسدودکننده
-Terminal(QPlainTextEdit)	pyte، بازنویسی صفحه، مکان‌نما، نگاشت کلید و تأیید paste
-remote_tool()	بارگذاری helper و اجرای محدود آن در کانال مجزای SSH
-ProcessDialog	جدول پردازه‌ها و درخواست سیگنال با PID و شناسهٔ شروع
-Session	رابط یک نشست، SFTP، تایمرها، درخواست ابزار و مصرف نتیجه
-credential_*()	قرارداد شناسه و دسترسی به keyring
-LoginDialog, SettingsDialog	ورود، Remember، ظاهر، امنیت و About
-apply_appearance()	wrapper؛ پیاده‌سازی واقعی در workspace_ui.py
-MainWindow	فهرست میزبان، صفحهٔ شروع/زبانه‌ها، ورود مجدد، تنظیمات و عمر نشست‌ها
-main()	ساخت QApplication، اعمال تم، نمایش پنجره و شروع event loop
-در Session، مسیر فایل‌ها در self.path، وضعیت Python در file_states و فهرست نام‌های قابل بررسی در file_names نگهداری می‌شود. navigate() و عملیات فایل درخواست می‌سازند؛ show_files() جدول و مسیر را به‌روز می‌کند. tool_result() و tool_error() نتایج ابزارها و flagهای pending را مدیریت می‌کنند. نتیجهٔ وضعیت فایل مربوط به پوشهٔ قدیمی نباید به پوشهٔ تازه اعمال شود.
+### Suggested reading path
 
-نقشهٔ workspace_ui.py
-نماد	مسئولیت
-ButtonOverlay	نقاشی hover/ripple با انیمیشن؛ شفاف به رویداد موس و بدون تغییر هندسهٔ دکمه
-ButtonEffects	event filter سراسری دکمه‌ها؛ نشانگر دست، hover و موج کلیک/کیبورد
-safe_font_size()	خواندن قلم با fallback برابر ۱۱ و محدودسازی به ۸ تا ۲۰
-format_bytes()	نمایش B تا TiB با مبنای ۱۰۲۴
-WelcomePage	صفحهٔ شروع؛ callback افزودن و اتصال از MainWindow دریافت می‌کند
-ResourceCard	نوارهای فشردهٔ منابع؛ update_stats() انیمیشن و setText() حالت پیام/خطا را اعمال می‌کند
-apply_appearance()	پالت سه تم، stylesheet و نصب/به‌روزرسانی ButtonEffects
-این ماژول نباید اتصال شبکه یا ذخیرهٔ اعتبار داشته باشد. نام‌های objectName مانند terminal، sidebar، connectionStatus، resourceCard و property دکمهٔ role با stylesheet هماهنگ‌اند.
+Read `main()`, then `MainWindow`, `connect_host()`/`start_session()`, `Session`, and `SessionWorker.run()`; then read `Terminal`, `remote_tool()`, and `remote_helper.run()`. For appearance, see `workspace_ui.py`. Symbol names are more stable than line numbers.
 
-چرخهٔ نشست و مالکیت منابع
+### `MAIN13.PY` map
+
+| Symbol | Responsibility / development note |
+|---|---|
+| `DATA`, `HOSTS`, `KNOWN` | Data path contract |
+| `describe_error()` | Converts Paramiko/network errors to user-facing messages; an error message does not always determine the exact cause |
+| `Host` | Connection definition dataclass; contains no password |
+| `load_hosts()`, `save_hosts()` | Read allowed fields and write using a temporary file |
+| `HostDialog` | Form and validation for name, address, user, and port |
+| `AskPolicy` | Host-key confirmation bridge between network thread and UI using `threading.Event` |
+| `SessionWorker(QThread)` | Owns the client, shell, SFTP, and queue loop; location of blocking operations |
+| `Terminal(QPlainTextEdit)` | pyte, page replacement, cursor, key mapping, and paste confirmation |
+| `remote_tool()` | Loads the helper and runs it with restrictions on a separate SSH channel |
+| `ProcessDialog` | Process table and signal requests using PID and start identity |
+| `Session` | One session's UI, SFTP, timers, tool requests, and result handling |
+| `credential_*()` | Credential identifier contract and keyring access |
+| `LoginDialog`, `SettingsDialog` | Login, Remember, appearance, security, and About |
+| `apply_appearance()` | Wrapper; implementation is in `workspace_ui.py` |
+| `MainWindow` | Host list, welcome page/tabs, re-login, settings, and session lifetimes |
+| `main()` | Creates QApplication, applies the theme, shows the window, and starts the event loop |
+
+In `Session`, file paths are stored in `self.path`, Python status in `file_states`, and names to check in `file_names`. `navigate()` and file operations create requests; `show_files()` updates the table and path. `tool_result()` and `tool_error()` handle tool results and pending flags. A file-status result for an old directory must not be applied to a newly selected directory.
+
+### `workspace_ui.py` map
+
+| Symbol | Responsibility |
+|---|---|
+| `ButtonOverlay` | Animated hover/ripple painting; transparent to mouse events and does not change button geometry |
+| `ButtonEffects` | Global button event filter; hand cursor, hover, and click/keyboard ripples |
+| `safe_font_size()` | Reads font size with fallback 11 and clamps it to 8–20 |
+| `format_bytes()` | Formats B through TiB using a base of 1024 |
+| `WelcomePage` | Welcome page; receives add/connect callbacks from `MainWindow` |
+| `ResourceCard` | Compact resource bars; `update_stats()` applies animation and `setText()` handles message/error states |
+| `apply_appearance()` | Three-theme palette, stylesheet, and installation/update of `ButtonEffects` |
+
+This module should not handle network connections or credential storage. Object names such as `terminal`, `sidebar`, `connectionStatus`, and `resourceCard`, as well as the button `role` property, must match the stylesheet.
+
+### Session lifecycle and resource ownership
+
+```text
 MainWindow.connect_host
   ├─ credential_get / LoginDialog
   └─ start_session → Session + tab
        └─ QTimer.singleShot(0, worker.start)
             └─ SessionWorker.run
-                 ├─ بارگذاری known_hosts و اتصال SSH
-                 ├─ AskPolicy ↔ Session.ask_trust در نخ رابط
+                 ├─ load known_hosts and connect SSH
+                 ├─ AskPolicy ↔ Session.ask_trust in the UI thread
                  ├─ invoke_shell(xterm, 100×30) → connected
-                 ├─ تلاش برای SFTP و list اولیه
-                 └─ دریافت shell + اجرای ترتیبی actions
-                      └─ signals → رابط
-شروع worker به event loop موکول می‌شود تا اتصال سیگنال‌ها کامل باشد. پس از connected، MainWindow کار ذخیره/حذف اعتبار معلق را انجام می‌دهد و Session پایش را آغاز می‌کند.
-شکست بازکردن SFTP الزاماً شکست shell نیست. تایمرها زمان درخواست را تعیین می‌کنند، نه زمان تضمینی نتیجه.
-stop() flag توقف و event تأیید کلید را آزاد می‌کند. worker در finally، SFTP، shell و client را می‌بندد و closed می‌فرستد.
-بستن زبانه درخواست shutdown می‌دهد؛ پاک‌سازی نهایی با پایان worker انجام می‌شود. پنجره هنگام خروج تا پایان workerها منتظر می‌ماند. از نابودکردن QThread فعال یا توقف اجباری آن پرهیز کنید.
-تمام QWidgetها در نخ رابط‌اند. worker باید فقط با سیگنال نتیجه بدهد؛ دسترسی مستقیم از worker به widget ممنوع است.
-ترمینال: نکتهٔ مهم برای رفع رفرش
-خروجی shell با decoder افزایشی UTF-8 و جایگزینی بایت نامعتبر به متن تبدیل می‌شود. Terminal.feed() متن را به pyte.Stream می‌دهد و با setPlainText() کل صفحهٔ فعلی را بازنویسی می‌کند. سپس مکان‌نما را با ExtraSelection و نگاشت UTF-16 نمایش می‌دهد و ensureCursorVisible() می‌زند.
+                 ├─ attempt SFTP and initial list
+                 └─ receive shell + execute actions in order
+                      └─ signals → UI
+```
 
-بنابراین حتی بدون resize، خروجی پرتکرار می‌تواند بازنویسی زیاد، جابه‌جایی انتخاب متن یا اسکرول ایجاد کند. در بررسی بعدی این مسیر را از resize تفکیک کنید؛ تعداد feed و حجم خروجی را بدون ثبت محتوای حساس بسنجید. هر بهینه‌سازی batching یا رندر افزایشی باید مکان‌نما، انتخاب متن، Unicode و فرمان‌های تمام‌صفحه را آزمایش کند. resize خودکار را بدون طراحی، debounce و آزمون روی مقصد برنگردانید.
+Worker startup is deferred to the event loop so signal connections can be completed first. After `connected`, `MainWindow` handles pending credential save/deletion and `Session` starts monitoring.
+
+Failure to open SFTP does not necessarily mean the shell failed. Timers determine when a request is made, not when its result is guaranteed.
+
+`stop()` sets the stop flag and releases the host-key confirmation event. In `finally`, the worker closes SFTP, shell, and client, then emits `closed`.
+
+Closing a tab requests shutdown; final cleanup happens when the worker exits. On application exit, the window waits for all workers. Do not destroy an active `QThread` or stop it forcibly.
+
+All `QWidget`s belong to the UI thread. The worker must return results only through signals; direct access to widgets from the worker is prohibited.
+
+### Terminal: important note for investigating refreshes
+
+Shell output is converted to text using an incremental UTF-8 decoder that replaces invalid bytes. `Terminal.feed()` sends text to `pyte.Stream` and replaces the entire current page with `setPlainText()`. It then displays the cursor using `ExtraSelection` and UTF-16 mapping, and calls `ensureCursorVisible()`.
+
+Therefore, even without resize, frequent output can cause excessive redraws, selection movement, or scrolling. In future investigations, separate this path from resize; measure the number of `feed` calls and output volume without logging sensitive content. Any batching or incremental-rendering optimization must test the cursor, text selection, Unicode, and full-screen commands. Do not reintroduce automatic resize without design, debouncing, and testing on the target system.
 
 <a id="queue"></a>
 
-۷. قرارداد صف و سیگنال‌ها
-هر Session یک SessionWorker.actions از نوع queue.Queue دارد. پیام‌ها tuple هستند و به ترتیب اجرا می‌شوند:
+## 7. Queue and Signal Contracts
 
-پیام	آرگومان‌ها بعد از نوع	رفتار
-send	text	ارسال UTF-8 به shell
-list	path	normalize مسیر و دریافت ویژگی فایل‌ها
-mkdir	path, refresh_path	ساخت پوشه و صف‌کردن list
-delete	path, is_directory, refresh_path	حذف فایل/پوشهٔ خالی و list
-upload	local_path, remote_path, refresh_path	put و refresh پس از موفقیت
-download	remote_path, local_path	get
-tool	action, args_dict	اجرای remote_tool و انتشار نتیجه/خطا
-مسیر راه‌دور POSIX است؛ برای ترکیب آن از posixpath استفاده کنید، نه os.path کلاینت Windows.
+Each `Session` has a `SessionWorker.actions` of type `queue.Queue`. Messages are tuples and are processed in order:
 
-سیگنال	مصرف / قرارداد
-trust_requested(host, algorithm, fingerprint)	نمایش تأیید در رابط و پاسخ از طریق event
-connected()	shell برقرار است؛ ذخیرهٔ اعتبار و فعال‌شدن نشست
-output(text)	ورودی Terminal.feed()
-listing(path, entries)	هر entry برابر (name, is_directory, size)
-progress(kind, done, total)	done منفی: پنهان‌کردن نوار؛ total صفر: حالت نامعین
-tool_result(action, result) / tool_error(action, message)	نتیجه یا خطای ابزار Linux
-notice(message) / failure(message)	وضعیت و خطای کاربرپسند
-auth_failed()	مسیر ورود دوباره در MainWindow
-closed() و سیگنال Qt یعنی finished	پایان اتصال و پاک‌سازی عمر worker/نشست
-callback انتقال تقریباً هر ۰٫۱ ثانیه یا در پایان پیشرفت می‌فرستد و هنگام بسته‌شدن نشست لغو را بررسی می‌کند. کانال SFTP timeout برابر ۳۰ ثانیه دارد؛ توقف فوری همهٔ عملیات تضمین نمی‌شود.
+| Message | Arguments after type | Behavior |
+|---|---|---|
+| `send` | `text` | Send UTF-8 to the shell |
+| `list` | `path` | Normalize path and retrieve file attributes |
+| `mkdir` | `path, refresh_path` | Create folder and enqueue `list` |
+| `delete` | `path, is_directory, refresh_path` | Delete file/empty folder and list |
+| `upload` | `local_path, remote_path, refresh_path` | `put` and refresh on success |
+| `download` | `remote_path, local_path` | `get` |
+| `tool` | `action, args_dict` | Run `remote_tool` and emit result/error |
 
-محدودیت هم‌زمانی: کانال ابزار از shell جداست، اما remote_tool()، SFTP و خواندن shell همگی در همان worker نشست اجرا می‌شوند. انتقال یا ابزار کند خواندن ترمینال و بقیهٔ صف را عقب می‌اندازد. resource_pending و status_pending فقط از انباشته‌شدن درخواست تکراری مربوط جلوگیری می‌کنند؛ صف انتقال مستقل وجود ندارد.
+Remote paths are POSIX paths; use `posixpath` to combine them, not the Windows client's `os.path`.
+
+| Signal | Consumer / contract |
+|---|---|
+| `trust_requested(host, algorithm, fingerprint)` | Display confirmation in the UI and return response through an event |
+| `connected()` | Shell is ready; credentials may be saved and session enabled |
+| `output(text)` | Input to `Terminal.feed()` |
+| `listing(path, entries)` | Each entry is `(name, is_directory, size)` |
+| `progress(kind, done, total)` | Negative `done`: hide bar; zero `total`: indeterminate state |
+| `tool_result(action, result)` / `tool_error(action, message)` | Result or error from Linux tool |
+| `notice(message)` / `failure(message)` | User-friendly status and error |
+| `auth_failed()` | Re-login path in `MainWindow` |
+| `closed()` and Qt `finished` signal | Connection ended and worker/session lifetime cleanup |
+
+The transfer callback emits progress about every 0.1 seconds or at completion and checks for cancellation when the session is closing. The SFTP channel has a 30-second timeout; immediate cancellation of every operation is not guaranteed.
+
+Concurrency limitation: the tool channel is separate from the shell, but `remote_tool()`, SFTP, and shell reading all run in the same session worker. A slow transfer or tool delays terminal reading and the rest of the queue. `resource_pending` and `status_pending` only prevent duplicate requests of their respective kinds from accumulating; there is no separate transfer queue.
 
 <a id="helper"></a>
 
-۸. پروتکل helper راه‌دور
-remote_tool(client, action, args) فایل remote_helper.py را نسبت به محل سورس کلاینت می‌خواند، base64 می‌کند و با python3 -c روی کانال SSH جدید اجرا می‌کند. فرمان و JSON با shlex.quote محافظت می‌شوند. base64 رمزگذاری امنیتی نیست؛ حفاظت انتقال از SSH می‌آید و سورس helper باید قابل اعتماد باشد.
+## 8. Remote Helper Protocol
 
-درخواست:
+`remote_tool(client, action, args)` reads `remote_helper.py` relative to the client source location, base64-encodes it, and runs it with `python3 -c` over a new SSH channel. The command and JSON are protected with `shlex.quote`. Base64 is not security encryption; transport protection comes from SSH, and the helper source must be trusted.
 
+Request:
+
+```json
 {"action": "stats", "args": {}}
-پاسخ موفق روی stdout:
+```
 
+Successful stdout response:
+
+```json
 {"ok": true, "result": {"cpu": 12.3, "ram": 45.6, "disk": 67.8}}
-خطا: {"ok": false, "error": "..."} با exit code غیرصفر. stdout فقط باید JSON قرارداد باشد؛ پیام debug را به آن اضافه نکنید.
+```
 
-کلاینت برای بازکردن session کانال timeout برابر ۱۰ ثانیه می‌دهد؛ حلقهٔ جمع‌آوری پاسخ ابزار deadline پانزده‌ثانیه‌ای و سقف مجموع stdout/stderr برابر ۴ MiB دارد. این اعداد تضمین سقف زمانی کل عملیات از ابتدا تا انتها نیستند. کانال در finally بسته می‌شود؛ بسته‌شدن کانال را معادل لغو قطعی عملیات سمت سرور ندانید.
+Error: `{"ok": false, "error": "..."}` with a non-zero exit code. Stdout must contain only the contract JSON; do not add debug messages to it.
 
-action	ورودی	خروجی / رفتار
-stats	بدون ورودی	درصد CPU نمونه‌برداری‌شده با فاصلهٔ حدود ۰٫۲ ثانیه، RAM از MemAvailable و دیسک /
-processes	بدون ورودی	آرایهٔ [pid, cpu_text, ram_text, state, command, start]؛ CPU میانگین عمر پردازه است
-signal	pid, start, signal	یکی از pause/resume/stop/force پس از بررسی هویت PID و executable Python
-file_status	directory, names	{directory, files}؛ نگاشت نام به آرایهٔ [pid, start]
-file_stop	directory, name, processes	بررسی دوبارهٔ PID، زمان شروع و مسیر؛ ارسال SIGTERM و گزارش متنی هر مورد
-run	directory, name	{pid, log}؛ اجرای غیرتعاملی و append خروجی به log
-نقشهٔ توابع helper
-identity(pid): شناسهٔ زمان شروع از /proc/<pid>/stat برای کاهش خطر استفادهٔ مجدد PID.
-process_list(): پردازه‌های قابل‌مشاهده با نام executable آغازشونده با Python، CPU، RAM و فرمان.
-script_path(pid): مسیر canonical اسکریپت مستقیماً اجراشده از command line و cwd؛ اجرای -m و -c و برخی گزینه‌ها/ wrapperها شناسایی نمی‌شوند.
-file_status(directory, names): تطبیق مسیر canonical فایل با پردازه‌ها.
-cpu_times(): خواندن /proc/stat بدون دوباره‌شماری guest time.
-run(action, args): dispatch و اعتبارسنجی مخصوص هر عملیات.
-بلوک __main__: خواندن JSON از آرگومان، ساخت envelope پاسخ و exit status.
-Run از آرایهٔ آرگومان subprocess.Popen بدون shell، stdin برابر DEVNULL، start_new_session=True و log در حالت append استفاده می‌کند. stdin تعاملی، انتخاب virtualenv و restart خودکار ندارد. دادهٔ کاربر را در توسعهٔ بعدی به متن shell الحاق نکنید.
+The client sets a 10-second timeout when opening a channel session. The tool response collection loop has a 15-second deadline and a 4 MiB combined stdout/stderr limit. These values do not guarantee a maximum duration for the entire operation from start to finish. The channel is closed in `finally`; channel closure should not be treated as guaranteed cancellation on the server.
 
-تشخیص پردازه وابسته به /proc، مجوزها و شکل command line است؛ «Run» به معنی اثبات نبودن هر نوع اجرای ممکن نیست. Stop می‌تواند چند نمونهٔ قابل‌مشاهدهٔ یک فایل را هدف بگیرد. پردازهٔ SIGSTOPشده ممکن است قبل از رسیدگی به SIGTERM به Resume نیاز داشته باشد. بررسی PID و start خطر race را کاهش می‌دهد ولی اتمیک و بدون race نیست.
+| Action | Input | Output / behavior |
+|---|---|---|
+| `stats` | None | Sampled CPU percentage at about 0.2-second intervals, RAM from MemAvailable, and `/` disk |
+| `processes` | None | Array `[pid, cpu_text, ram_text, state, command, start]`; CPU is process lifetime average |
+| `signal` | `pid, start, signal` | One of pause/resume/stop/force after checking PID identity and Python executable |
+| `file_status` | `directory, names` | `{directory, files}`; mapping of names to `[pid, start]` arrays |
+| `file_stop` | `directory, name, processes` | Re-checks PID, start time, and path; sends SIGTERM and reports each result as text |
+| `run` | `directory, name` | `{pid, log}`; non-interactive execution and append output to log |
+
+### Helper function map
+
+- `identity(pid)`: start-time identity from `/proc/<pid>/stat` to reduce PID-reuse risk.
+- `process_list()`: visible processes whose executable name starts with Python, with CPU, RAM, and command.
+- `script_path(pid)`: canonical path of a script directly run from the command line and cwd; `-m`, `-c`, and some options/wrappers are not detected.
+- `file_status(directory, names)`: matches canonical file paths to processes.
+- `cpu_times()`: reads `/proc/stat` without double-counting guest time.
+- `run(action, args)`: dispatch and per-operation validation.
+- `__main__` block: reads JSON from the argument, builds the response envelope, and sets the exit status.
+
+`Run` uses a `subprocess.Popen` argument array without a shell, `stdin=DEVNULL`, `start_new_session=True`, and append mode for the log. It does not provide interactive stdin, virtual-environment selection, or automatic restart. Do not concatenate user data into shell text in future development.
+
+Process detection depends on `/proc`, permissions, and command-line shape; “Run” does not prove that every possible execution has been detected. Stop may target multiple visible instances of one file. A process stopped with SIGSTOP may need to be resumed before it can handle SIGTERM. Checking PID and start time reduces, but does not eliminate, race conditions.
 
 <a id="development"></a>
 
-۹. راهنمای گسترش کد
-افزودن تنظیم
-کنترل را در SettingsDialog، ذخیره/اعمال را در MainWindow.open_settings() و مقدار پیش‌فرض امن را در مصرف‌کننده اضافه کنید. QSettings قدیمی، نوع نامعتبر و مقدار خارج از بازه را در نظر بگیرید. برای اندازهٔ قلم از safe_font_size() استفاده کنید.
+## 9. Extending the Code
 
-افزودن عملیات SFTP
-فرم/عملیات رابط و تأیید لازم را در Session اضافه کنید.
-tuple صف و قرارداد مسیرها را مشخص کنید.
-عملیات Paramiko را در worker انجام دهید، نه نخ رابط.
-نتیجه و خطا را با سیگنال برگردانید؛ وضعیت اتصال، timeout و refresh را پوشش دهید.
-نام Unicode، فاصله، مجوز ناکافی، قطع شبکه، فایل مقصد موجود و بستن نشست وسط عملیات را بررسی کنید.
-افزودن ابزار راه‌دور
-action و اعتبارسنجی را در remote_helper.run() تعریف کنید؛ سپس درخواست و مصرف نتیجه/خطا را در Session پیاده کنید. JSON، مجوزها، سقف خروجی و زمان اجرا باید مشخص باشند. برای درخواست دوره‌ای flag pending و پاک‌شدن آن در موفقیت، خطا و بستن نشست را بررسی کنید. شناسهٔ درخواست/پوشه را برای جلوگیری از اعمال نتیجهٔ دیررس در نظر بگیرید.
+### Adding a setting
 
-تغییر رابط و افکت‌ها
-پالت و stylesheet اصلی در workspace_ui.apply_appearance() است. objectName و roleها را هماهنگ نگه دارید. overlay نباید کلیک را بگیرد یا اندازهٔ دکمه را تغییر دهد؛ eventFilter فعلی رویداد را مصرف نمی‌کند. همهٔ تم‌ها، حالت disabled، فوکوس کیبورد و دکمه‌های ساخته‌شده بعد از شروع برنامه را بررسی کنید. کارت منابع فشرده نگه داشته شده تا فضای SFTP کم نشود.
+Add the control to `SettingsDialog`, persistence/application to `MainWindow.open_settings()`, and a safe default at the point of use. Account for old QSettings values, invalid types, and out-of-range values. Use `safe_font_size()` for font size.
 
-تغییر معماری یا ذخیره‌سازی
-قرارداد Host و credential ID را بدون طرح مهاجرت تغییر ندهید.
-پاک‌سازی اعتبار شناسهٔ قبلی و رفتار rollback در شکست ذخیره را طراحی کنید.
-جداسازی انتقال از shell نیازمند تصمیم روشن دربارهٔ مالکیت Paramiko، قفل‌ها، لغو و بستن منابع است؛ اشتراک بی‌قاعدهٔ client بین نخ‌ها راه‌حل آماده نیست.
-هر تغییر را کوچک نگه دارید و فقط فایل‌های لازم را تحویل دهید؛ فایل تست یا وابستگی تازه را بدون توافق به بستهٔ کاربر اضافه نکنید.
+### Adding an SFTP operation
+
+1. Add the UI form/operation and required confirmation to `Session`.
+2. Define the queue tuple and path contract.
+3. Perform Paramiko operations in the worker, not the UI thread.
+4. Return results and errors through signals; handle connection state, timeout, and refresh.
+5. Test Unicode and spaces in names, insufficient permissions, network loss, existing destination files, and closing the session mid-operation.
+
+### Adding a remote tool
+
+Define the action and validation in `remote_helper.run()`, then implement the request and result/error handling in `Session`. Specify JSON, permissions, output limits, and execution time. For periodic requests, check the pending flag and ensure it is cleared on success, error, and session close. Consider request/directory identifiers to prevent stale results from being applied.
+
+### Changing the UI and effects
+
+The main palette and stylesheet are in `workspace_ui.apply_appearance()`. Keep object names and roles in sync. The overlay must not intercept clicks or change button size; the current event filter does not consume events. Test all themes, disabled state, keyboard focus, and buttons created after application startup. The resource card is kept compact to preserve SFTP space.
+
+### Architecture or storage changes
+
+- Do not change the `Host` contract or credential ID without a migration plan.
+- Design cleanup of old credential identifiers and rollback behavior for save failures.
+- Separating transfers from the shell requires a clear decision about Paramiko ownership, locks, cancellation, and resource closure; sharing a client between threads without a plan is not a ready-made solution.
+- Keep each change small and deliver only the necessary files; do not add test files or dependencies to the user package without agreement.
+
 <a id="testing"></a>
 
-۱۰. آزمون و معیار پذیرش
-وضعیت واقعی آزمون‌ها
-در نسخهٔ تحویلی مجموعهٔ تست خودکار موجود نیست. پیش از حذف فایل تست، ۸ آزمون غیرگرافیکی موفق و ۶ آزمون GUI ناموفق/غیرقابل‌اجرا گزارش شده بودند؛ این نتیجه را موفقیت آزمون رابط فعلی تلقی نکنید. محیط Qt با مشکل EGL روبه‌رو بوده و در تلاش محلی خطای undefined symbol: eglQueryString دیده شده است. اتصال واقعی SSH/SFTP، keyring و تأیید بصری روی سیستم مقصد هنوز لازم‌اند.
+## 10. Testing and Acceptance Criteria
 
-بررسی نحوی
+### Actual test status
+
+There is no automated test suite in the delivered version. Before the test file was removed, 8 non-GUI tests were reported as passing and 6 GUI tests as failing/unavailable; do not interpret that as a successful test of the current interface. The Qt environment had an EGL issue, and a local attempt showed `undefined symbol: eglQueryString`. Real SSH/SFTP connections, keyring, and visual confirmation on the target system are still required.
+
+### Syntax check
+
+```bash
 python -m py_compile MAIN13.PY workspace_ui.py remote_helper.py
-این دستور فقط نحو را بررسی می‌کند؛ وابستگی‌ها، GUI، امنیت شبکه و صحت رفتار را تأیید نمی‌کند.
+```
 
-بررسی helper بدون SSH
-روی Linux آزمایشی، دو درخواست خواندنی زیر را می‌توان اجرا کرد:
+This command checks syntax only; it does not verify dependencies, GUI, network security, or behavior.
 
+### Test helper without SSH
+
+On a test Linux system, these two read-only requests can be run:
+
+```bash
 python remote_helper.py '{"action":"stats","args":{}}'
 python remote_helper.py '{"action":"processes","args":{}}'
-خروجی باید JSON با ok: true باشد؛ منابع و پردازه‌ها مربوط به ماشین محل اجرای دستور هستند. نقل‌قول مثال‌ها برای shellهای POSIX است و در PowerShell/CMD ممکن است متفاوت باشد. این بررسی SSH یا GUI را تست نمی‌کند. actionهای run، signal و file_stop اثر واقعی دارند؛ فقط روی فایل و پردازهٔ آزمایشی اجرا شوند.
+```
 
-چک‌لیست دستی انتشار
-از حساب، کلید و سرور آزمایشی استفاده کنید؛ اجرای برنامه ممکن است hosts.json و known_hosts حساب محلی را تغییر دهد.
+The output should be JSON with `ok: true`; resources and processes refer to the machine where the command is run. The quoting examples are for POSIX shells and may differ in PowerShell/CMD. This does not test SSH or the GUI. The `run`, `signal`, and `file_stop` actions have real effects; use them only with test files and processes.
 
-[ ] نصب و شروع روی Windows و Linux هدف؛ صفحهٔ شروع، Add Host، جست‌وجو و اتصال میزبان منتخب.
-[ ] هر سه تم، قلم ۸ تا ۲۰، بازخورد دکمه‌ها، حالت غیرفعال، فوکوس کیبورد و بازگشایی هندسهٔ پنجره.
-[ ] رمز، کلید رمزدار، agent، رمز اشتباه، ورود مجدد، ذخیره/حذف keyring و backend ناموجود.
-[ ] تأیید و رد کلید ناشناخته؛ رد کلید تغییرکرده؛ بستن زبانه هنگام اتصال یا تأیید کلید.
-[ ] تایپ shell، جهت‌ها، Ctrl+C، کپی/paste و تأیید متن خطرناک، Unicode و مکان‌نما.
-[ ] بررسی رفرش پیاپی با خروجی کم و زیاد؛ resize پنجره و تغییر قلم، بدون تغییر PTY از ۱۰۰×۳۰.
-[ ] ناوبری SFTP، فاصله و Unicode در نام، پوشهٔ خالی/غیرخالی، مجوز ناکافی، تأیید overwrite، پیشرفت و انتقال قطع‌شده.
-[ ] قطع شبکه، بستن زبانه وسط انتقال و خروج برنامه با چند نشست؛ نبود QThread فعالِ رهاشده.
-[ ] Run فایل آزمایشی، log، خروج سریع/خطا، چند پردازه، Stop و سیگنال‌ها فقط روی پردازه‌های آزمایشی.
-[ ] نبود python3 یا /proc، نتیجهٔ دیررس پوشهٔ قبلی، شبکهٔ کند و انتقال طولانی؛ نبود هشدارهای رگباری.
-[ ] JSON خراب، مقادیر خراب QSettings و شکست ذخیره؛ عدم بازنویسی hosts خراب و عدم ذخیرهٔ رمز در فایل یا لاگ.
-برای تست GUI آینده، QT_QPA_PLATFORM=offscreen ممکن است در محیط headless مفید باشد، ولی کتابخانه‌های سیستمی Qt همچنان لازم‌اند و آزمون بدون نمایشگر جای آزمون بصری را نمی‌گیرد.
+### Manual release checklist
+
+Use a test account, key, and server; running the application may modify `hosts.json` and `known_hosts` in the local account.
+
+- [ ] Install and start on target Windows and Linux systems; welcome page, Add Host, search, and connect to selected host.
+- [ ] All three themes, font sizes 8–20, button feedback, disabled state, keyboard focus, and restored window geometry.
+- [ ] Password, encrypted key, agent, incorrect password, re-login, keyring save/delete, and unavailable backend.
+- [ ] Accept and reject unknown key; reject changed key; close tab during connection or host-key confirmation.
+- [ ] Shell typing, arrows, Ctrl+C, copy/paste and dangerous-text confirmation, Unicode, and cursor.
+- [ ] Check repeated refresh with low and high output; resize window and change font without changing PTY from 100×30.
+- [ ] SFTP navigation, spaces and Unicode in names, empty/non-empty folders, insufficient permissions, overwrite confirmation, progress, and interrupted transfer.
+- [ ] Network loss, close tab during transfer, and exit with multiple sessions; no abandoned active QThread.
+- [ ] Run test file, log, quick exit/error, multiple processes, Stop, and signals only on test processes.
+- [ ] Missing `python3` or `/proc`, stale result for previous folder, slow network, and long transfer; no flood of warnings.
+- [ ] Corrupt JSON, invalid QSettings values, and save failure; do not overwrite corrupt hosts data or store passwords in files/logs.
+
+For future GUI tests, `QT_QPA_PLATFORM=offscreen` may help in a headless environment, but Qt system libraries are still required and a test without a display does not replace visual testing.
 
 <a id="troubleshooting"></a>
 
-۱۱. عیب‌یابی
-نشانه	مسیر بررسی
-Error reading SSH protocol banner، WinError 10038 یا no existing session	قطع ارتباط پیش از تکمیل SSH؛ آدرس، پورت واقعی SSH، شبکه/VPN، فایروال و سرور را بررسی کنید. پیام به‌تنهایی علت قطعی را تعیین نمی‌کند.
-کلید سرور تغییر کرده	اتصال را دور نزنید؛ اثرانگشت را مستقل تأیید و مدخل known_hosts صحیح را اصلاح کنید.
-اعتبار ذخیره نمی‌شود	backend امن سیستم، اجرا/بازبودن Secret Service در Linux و هشدار keyring را بررسی کنید.
-ModuleNotFoundError	مفسر و محیط مجازی، نصب requirements و کنار هم بودن فایل‌های سورس را بررسی کنید.
-خطای EGL یا افزونهٔ Qt	کتابخانه‌های گرافیکی و سازگاری Qt/سیستم را بررسی کنید؛ offscreen همهٔ وابستگی‌های EGL را حذف نمی‌کند.
-shell کار می‌کند ولی SFTP نه	subsystem و مجوز SFTP سرور را بررسی کنید؛ شکست آن لزوماً خطای کل اتصال نیست.
-منابع یا Run/Stop کار نمی‌کنند	Linux، /proc، مجوز حساب و python3 در PATH نشست غیرتعاملی را بررسی کنید.
-ترمینال هنگام انتقال دیر پاسخ می‌دهد	محدودیت worker ترتیبی است؛ نوار پیشرفت به معنی worker انتقال مستقل نیست.
-ترمینال همچنان می‌لرزد/انتخاب متن می‌پرد	بازنویسی کامل در Terminal.feed() و حجم خروجی را جدا از resize بررسی کنید؛ رفع نهایی روی مقصد باید تأیید شود.
-خروج برنامه طول می‌کشد	worker ممکن است منتظر عملیات شبکه/timeout باشد؛ از نابودی اجباری QThread پرهیز کنید.
-فهرست میزبان قابل ویرایش نیست	خطای بارگذاری hosts.json را اصلاح و برنامه را دوباره اجرا کنید؛ برای رفع خطا فایل اصلی را بی‌پشتیبان حذف نکنید.
+## 11. Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| `Error reading SSH protocol banner`, `WinError 10038`, or `no existing session` | Connection failure before SSH completed; check address, actual SSH port, network/VPN, firewall, and server. The message alone does not identify a definitive cause. |
+| Server key changed | Do not bypass the connection check; independently verify the fingerprint and correct the relevant `known_hosts` entry. |
+| Credentials are not saved | Check the system's secure backend, whether Secret Service is running on Linux, and keyring warnings. |
+| `ModuleNotFoundError` | Check the interpreter and virtual environment, requirements installation, and that source files are together. |
+| EGL or Qt plugin error | Check graphics libraries and Qt/system compatibility; offscreen mode does not remove all EGL dependencies. |
+| Shell works but SFTP does not | Check the server's SFTP subsystem and permissions; its failure does not necessarily mean the entire connection failed. |
+| Resources or Run/Stop do not work | Check Linux, `/proc`, account permissions, and `python3` on the non-interactive session's `PATH`. |
+| Terminal responds slowly during a transfer | The worker processes operations in sequence; a progress bar does not mean transfers have an independent worker. |
+| Terminal still flickers / text selection moves | Investigate full replacement in `Terminal.feed()` and output volume separately from resize; confirm the final fix on the target system. |
+| Application takes a long time to exit | A worker may be waiting for a network operation/timeout; do not forcibly destroy a QThread. |
+| Host list cannot be edited | Fix the `hosts.json` loading error and restart the application; do not delete the original file without a backup. |
+
 <a id="roadmap"></a>
 
-۱۲. محدودیت‌ها و اولویت‌های بعدی
-محدودیت‌های فعلی
-ترمینال پایه است: بدون رنگ و scrollback واقعی، صفحهٔ ثابت و بازنویسی کامل؛ سازگاری کامل Unicode و برنامه‌های تمام‌صفحه تأیید نشده است. انتقال پوشه، صف انتقال مستقل، resume انتقال، اتصال مجدد خودکار، restart خودکار Python و Snippets وجود ندارند. ابزارهای پردازه Linuxمحور و وابسته به دید حساب در /proc هستند. SIGTERM پایان پردازه را تضمین نمی‌کند و helper جای سرویس‌منیجر نیست.
+## 12. Limitations and Next Priorities
 
-پیشنهاد ادامه، نه قابلیت پیاده‌سازی‌شده
-ابتدا تأیید رفع رفرش و پایداری روی سیستم مقصد همراه با اتصال واقعی SSH/SFTP و keyring.
-پروفایل سبک مسیر Terminal.feed() و طراحی رندر کمتر/افزایشی؛ سپس رنگ، scrollback و Unicode دقیق‌تر. resize فقط با طراحی و تست مستقل بازگردد.
-جداسازی خواندن shell از انتقال و helper، با مالکیت روشن اتصال، timeout، لغو و پایان امن.
-با توافق پروژه، افزودن تست‌های واحد برای ذخیره‌سازی، اعتبار، خطاها و helper و تست یکپارچهٔ SSH/SFTP؛ CI روی Windows و Linux.
-تفکیک تدریجی مدل، UI، credential store، worker و terminal به ماژول‌های کوچک؛ تزریق وابستگی برای آزمون بدون شبکه.
-بهبود مهاجرت داده و پاک‌سازی اعتبار قبلی، اعتبارسنجی JSON/QSettings و گزارش خطای فاقد اسرار.
-بسته‌بندی نسخه‌دار، lockfile، بررسی امنیتی وابستگی‌ها و آزمون نصب و انتشار.
-معیار ثابت همهٔ تغییرات: تأیید کلید میزبان، نگهداری رمز در keyring و تأیید عملیات حساس حفظ شود؛ هیچ ادعای «تست‌شده» بدون تعیین محیط و نتیجهٔ واقعی ثبت نشود.
+### Current limitations
+
+The terminal is basic: no colors or real scrollback, fixed page size, and full page replacement; full Unicode and full-screen application compatibility have not been verified. Folder transfer, an independent transfer queue, transfer resume, automatic reconnect, automatic Python restart, and Snippets are not available. Process tools are Linux-oriented and depend on what the account can see in `/proc`. SIGTERM does not guarantee process termination, and the helper is not a service manager.
+
+### Suggested follow-up, not implemented features
+
+- First, confirm refresh behavior and stability on the target system, including real SSH/SFTP and keyring connections.
+- Profile the `Terminal.feed()` path and design reduced/incremental rendering; then improve colors, scrollback, and Unicode handling. Restore resize only with independent design and testing.
+- Separate shell reading from transfers and the helper, with clear connection ownership, timeouts, cancellation, and safe shutdown.
+- With project agreement, add unit tests for storage, credentials, errors, and helper, plus SSH/SFTP integration tests; run CI on Windows and Linux.
+- Gradually split the model, UI, credential store, worker, and terminal into small modules; use dependency injection for tests without a network.
+- Improve data migration and old-credential cleanup, JSON/QSettings validation, and error reporting that contains no secrets.
+- Add versioned packaging, a lockfile, dependency security checks, and installation/release testing.
+
+Constant acceptance criterion for all changes: preserve host-key verification, credential storage in keyring, and confirmation for sensitive operations; never claim something is “tested” without stating the environment and actual result.
