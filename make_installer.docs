@@ -1,8 +1,10 @@
-pyinstaller --onefile --windowed --noconsole --name="Argus SSH" --icon=icon.ico main.py
+Run these commands from the repository root on Windows.
 
---onefile
---windowed یا --noconsole
---name="Argus SSH"
---icon=icon.ico
+Convert the PNG artwork to an ICO for the Windows executable icon:
 
-pyinstaller --onefile --windowed --noconsole --name="Argus_SSH" --version-file=version.txt --icon=icon.ico main.py
+python -m pip install Pillow
+python -c "from PIL import Image; Image.open('logo.png').save('logo.ico', format='ICO', sizes=[(256,256),(64,64),(48,48),(32,32),(16,16)])"
+
+Build a single-file GUI executable. The PNG is bundled for the in-app and window icons; remote_helper.py is also required at runtime:
+
+pyinstaller --noconfirm --clean --onefile --windowed --name "Argus-SSH" --icon "logo.ico" --add-data "logo.png;." --add-data "main\remote_helper.py;." "main\main.py"

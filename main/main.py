@@ -19,7 +19,7 @@ from pathlib import Path
 import paramiko
 import pyte
 from PyQt6.QtCore import Qt, QThread, QTimer, QSettings, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QKeySequence, QTextCursor, QFontDatabase, QShortcut
+from PyQt6.QtGui import QColor, QFont, QIcon, QKeySequence, QTextCursor, QFontDatabase, QShortcut
 from PyQt6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTabWidget,
@@ -31,6 +31,16 @@ from workspace_ui import apply_appearance as workspace_appearance
 DATA = Path.home() / 'Documents' / 'ssh_manager'
 HOSTS = DATA / 'hosts.json'
 KNOWN = DATA / 'known_hosts'
+
+
+def load_app_icon():
+    bundle_dir = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
+    icon_path = bundle_dir / 'logo.png'
+    icon = QIcon(str(icon_path))
+    if icon.isNull():
+        raise FileNotFoundError(f'Application icon not found or invalid: {icon_path}')
+    return icon
+
 
 # Paramiko logs transport tracebacks itself; report them through the UI instead.
 _transport_log = logging.getLogger('paramiko.transport')
@@ -675,7 +685,7 @@ def apply_appearance(app, theme):
 
 class MainWindow(QMainWindow):
     def __init__(self):
-        super().__init__(); self.setWindowTitle('Argus SSH'); self.resize(1300, 800)
+        super().__init__(); self.setWindowTitle('Argus SSH'); self.setWindowIcon(load_app_icon()); self.resize(1300, 800)
         self.settings = QSettings('ArgusSSH', 'ArgusSSH')
         self.sessions = []; self.hosts = []; self.load_failed = False
         try: self.hosts = load_hosts()
@@ -703,6 +713,7 @@ class MainWindow(QMainWindow):
         split.setCollapsible(0, False); split.setCollapsible(1, False)
         self.main_splitter = split
         toolbar = QToolBar('Connection'); toolbar.setMovable(False); self.addToolBar(toolbar)
+        logo = QLabel(); logo.setPixmap(self.windowIcon().pixmap(24, 24)); toolbar.addWidget(logo)
         brand = QLabel('◈  ARGUS SSH'); brand.setObjectName('brand'); toolbar.addWidget(brand)
         self.connect_action = toolbar.addAction('Connect', self.connect_host); self.connect_action.setEnabled(False)
         toolbar.addAction('Settings', self.open_settings)
@@ -833,6 +844,7 @@ class MainWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv); app.setStyle('Fusion')
+    app.setWindowIcon(load_app_icon())
     settings = QSettings('ArgusSSH', 'ArgusSSH')
     apply_appearance(app, settings.value('theme', 'Midnight'))
     window = MainWindow(); window.show(); return app.exec()
